@@ -27,8 +27,8 @@ simple enough to understand quickly.
 3. **Measure production**: latency, errors, memory, quote failures from `fly logs` and AlgoBot's logs — the
    rewrite must fix what is measured, not what is guessed.
 4. **One clear price path**: snapshot → token → Angel quote, every wait bounded, a missing price is an error.
-5. **Prove it**: local dry run with AlgoBot's own client, a k6 load test (AlgoBot's pattern + ~10 browser users)
-   against a local/staging instance, memory under 256 MB.
+5. **Prove it**: local dry run with AlgoBot's own client, memory under 256 MB. A k6 load test is
+   the owner's call after the cutover (refactor first).
 
 ## Files (target)
 Backend: `app.py` (FastAPI app, auth, routes) · `db.py` (schema models, session) · `prices.py` (Angel session,
@@ -40,7 +40,6 @@ one `README.md`. Frontend: only the pages and components the inventory keeps.
 1. `FEATURES.md`: every old feature keep / merge / cut with reason and user.
 2. `HEALTH.md`: what failed in production and why, with numbers (latency, errors, memory, quote failures).
 3. Contract goldens (AlgoBot + frontend) green against the old code and the new.
-4. Backend tests run in CI **before** deploy; local dry run with AlgoBot's client passes; k6 run recorded
-   (p95 latency of multi-price/portfolio, error rate, peak memory) and no worse than before.
+4. Backend tests run in CI **before** deploy; local dry run with AlgoBot's client passes.
 5. Deployed outside AlgoBot's hours; AlgoBot's next trading day has no Tradio errors.
 6. Backend ≤ ~2k app lines in ≈ 6 files; frontend ≤ ~3.5k lines. Line count before/after in README.
