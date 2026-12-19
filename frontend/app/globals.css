@@ -1,129 +1,21 @@
 @import "tailwindcss";
 
-/* ── TERMINAL DARK THEME ───────────────────────────────── */
 :root {
-  --bg:          #16161E;
-  --surface:     #1E1E28;
-  --surface-2:   #252530;
-  --border:      #2A2A3A;
-  --border-2:    #353548;
-  --accent:      #00E5FF;
-  --accent-dim:  rgba(0,229,255,0.12);
-  --accent-text: #0D0D14;
-  --up:          #00C087;
-  --up-dim:      rgba(0,192,135,0.12);
-  --down:        #FF4D4D;
-  --down-dim:    rgba(255,77,77,0.12);
-  --text:        #E8EDF7;
-  --muted:       #B8C0D4;
-  --text-dim:    #8890A8;
-  --overlay:     rgba(22,22,30,0.95);
-  --chart-bg:    #16161E;
-  --chart-grid:  rgba(255,255,255,0.04);
-  --chart-text:  #B8C0D4;
-  --chart-border:#2A2A3A;
-
-  /* Legacy compat */
-  --glass-blur:  0px;
-  --shadow:      0 2px 8px rgba(0,0,0,0.4);
-  --accent-glow: rgba(0,229,255,0.2);
+  --bg: #16161E; --surface: #1E1E28; --border: #2A2A3A; --accent: #00E5FF;
+  --up: #00C087; --down: #FF4D4D; --text: #E8EDF7; --muted: #8890A8;
 }
-
 @theme inline {
-  --color-background: var(--bg);
-  --color-foreground: var(--text);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
-
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-
-body {
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-feature-settings: "tnum";
-  -webkit-font-smoothing: antialiased;
-  position: relative;
-  overflow-x: hidden;
-}
-
-.tabular { font-variant-numeric: tabular-nums; }
-
-/* Scrollbar */
-::-webkit-scrollbar { width: 4px; height: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 2px; }
-
-/* Live pulse dot */
-@keyframes pulse-ring {
-  0%, 100% { transform: scale(1); opacity: 0.8; }
-  50% { transform: scale(1.9); opacity: 0; }
-}
-@keyframes pulse-dot-inner {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.6; }
-}
-.live-dot {
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--up); display: inline-block; position: relative;
-  animation: pulse-dot-inner 2s ease-in-out infinite;
-}
-.live-dot::after {
-  content: ""; position: absolute; inset: 0; border-radius: 50%;
-  background: var(--up); animation: pulse-ring 2s ease-out infinite;
-}
-
-/* Price flash */
-@keyframes flash-up   { 0% { color: var(--up); }   100% { color: inherit; } }
-@keyframes flash-down { 0% { color: var(--down); } 100% { color: inherit; } }
-.flash-up   { animation: flash-up 0.7s ease-out; }
-.flash-down { animation: flash-down 0.7s ease-out; }
-
-/* Ticker tape */
-@keyframes ticker-scroll {
-  from { transform: translateX(0); }
-  to   { transform: translateX(-50%); }
-}
-.ticker-track {
-  animation: ticker-scroll 50s linear infinite;
-  white-space: nowrap; display: flex;
-}
-.ticker-track:hover { animation-play-state: paused; }
-
-/* Shimmer button sweep */
-@keyframes shimmer {
-  0%   { transform: translateX(-100%) skewX(-12deg); }
-  100% { transform: translateX(200%) skewX(-12deg); }
-}
-.shimmer-btn { position: relative; overflow: hidden; }
-.shimmer-btn::after {
-  content: ""; position: absolute; top: 0; left: 0;
-  width: 40%; height: 100%;
-  background: linear-gradient(to right, transparent, rgba(255,255,255,0.08), transparent);
-  transform: translateX(-100%) skewX(-12deg);
-}
-.shimmer-btn:hover::after { animation: shimmer 0.6s ease-out forwards; }
-
-/* Gradient text */
-.gradient-text {
-  background: linear-gradient(135deg, #00E5FF 0%, #00C087 100%);
-  -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
-}
-
-/* Stagger fade-up */
-@keyframes fade-up {
-  from { opacity: 0; transform: translateY(10px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-/* Terminal scanline (subtle, hero only) */
-@keyframes scan-line {
-  0%   { top: -2px; }
-  100% { top: 100%; }
-}
-
-/* Hide lightweight-charts TradingView logo */
-.tv-lightweight-charts a,
-a[href^="https://www.tradingview.com"] { display: none !important; }
+body { background: var(--bg); color: var(--text); font-family: var(--font-geist-sans), sans-serif; font-variant-numeric: tabular-nums; }
+a { color: inherit; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 16px; }
+.input { width: 100%; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); }
+.input:focus { outline: none; border-color: var(--accent); }
+.btn { padding: 8px 14px; border-radius: 4px; font-weight: 600; background: var(--accent); color: var(--bg); }
+.btn:disabled { opacity: 0.4; }
+.up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--muted); }
+th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 8px; }
+td { padding: 6px 8px; border-top: 1px solid var(--border); }
+.tv-lightweight-charts a { display: none !important; }

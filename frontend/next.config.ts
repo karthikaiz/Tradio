@@ -1,16 +1,9 @@
 import type { NextConfig } from "next";
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
+// The browser calls relative /api/*; Next forwards them to the backend.
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["100.109.108.72", "192.168.1.8"],
   async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${BACKEND_URL}/api/:path*`,
-      },
-    ];
+    return [{ source: "/api/:path*", destination: `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/:path*` }];
   },
 };
 
