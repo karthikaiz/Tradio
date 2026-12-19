@@ -26,9 +26,10 @@ swap_size_mb = 512
 [http_service]
   internal_port        = 8080
   force_https          = true
-  auto_stop_machines   = "stop"   # sleep when idle (off-market hours) — costs ~nothing while stopped
-  auto_start_machines  = true     # wake on first incoming request
-  min_machines_running = 0
+  # Always on: each wake took ~6 s and lost the on-demand symbol cache, so the bot's quotes timed out
+  auto_stop_machines   = "off"
+  auto_start_machines  = true     # restart it if it ever stops
+  min_machines_running = 1
 
   [http_service.concurrency]
     type       = "requests"
