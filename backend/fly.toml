@@ -1,16 +1,10 @@
 # Tradio backend on Fly.io
 # Deployed by .github/workflows/deploy-backend.yml (FLY_API_TOKEN secret).
-#
-# NOTE: Fly app names are globally unique — if "tradio-backend" is taken,
-# change `app` here (and the URL in Vercel's NEXT_PUBLIC_API_URL + the
-# bot's TRADIO_BASE_URL) to whatever name you pick.
 
 app = "tradio-backend"
 primary_region = "ams"   # Amsterdam — same region as algobot; bom (Mumbai) had no capacity at deploy time
 
-# 256MB is tight for FastAPI+yfinance (~165MB baseline) — swap absorbs
-# the spikes from /market/categories and /portfolio/history instead of
-# letting the OOM killer restart the machine mid-request.
+# Measured RSS is 86–94 MB of 256 (HEALTH.md); swap is free insurance against an OOM restart.
 swap_size_mb = 512
 
 [build]
@@ -26,7 +20,7 @@ swap_size_mb = 512
 [http_service]
   internal_port        = 8080
   force_https          = true
-  # Always on: each wake took ~6 s and lost the on-demand symbol cache, so the bot's quotes timed out
+  # Always on: each wake took ~6 s
   auto_stop_machines   = "off"
   auto_start_machines  = true     # restart it if it ever stops
   min_machines_running = 1
@@ -39,13 +33,7 @@ swap_size_mb = 512
   [[http_service.checks]]
     interval = "30s"
     timeout  = "5s"
-    # 15s was not enough to boot. Imports alone are ~72MB on a throttled
-    # shared-cpu-1x, and the startup handler then blocked on an unbounded
-    # Angel login (~16s by its own estimate). Checks began while the app was
-    # still starting, failed, and Fly killed the machine — which restarted and
-    # did the same thing. The startup handler no longer blocks, so this is
-    # only a margin now, but a too-tight grace period is what turned a slow
-    # boot into a restart loop and it should not be tight.
+    # A tight grace period once turned a slow boot into a restart loop; keep a wide margin.
     grace_period = "60s"
     method       = "GET"
     path         = "/health"

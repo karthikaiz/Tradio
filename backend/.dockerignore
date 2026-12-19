@@ -1,8 +1,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-tests/
-api/
-vercel.json
+.venv/
+test_tradio.py
+pytest.ini
+scripts/
 .env
 *.db

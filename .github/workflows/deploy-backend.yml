@@ -30,14 +30,7 @@ jobs:
 
       - uses: superfly/flyctl-actions/setup-flyctl@master
 
-      - name: Create app if it doesn't exist yet (first deploy only)
-        working-directory: backend
-        run: flyctl status --app tradio-backend || flyctl apps create tradio-backend
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-
-      # --ha=false is IMPORTANT: without it Fly creates 2 machines for high
-      # availability, which doubles the bill. One 256MB machine only.
+      # --ha=false: one 256MB machine only (Fly's default adds a second).
       - name: Deploy to Fly.io
         working-directory: backend
         run: flyctl deploy --remote-only --ha=false
