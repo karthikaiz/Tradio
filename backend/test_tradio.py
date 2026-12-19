@@ -468,3 +468,69 @@ async def test_bot_pages_read_the_bot_tables_without_auth(world):
     logs = (await world.get("/api/bot/logs?limit=5")).json()
     assert [(l["level"], l["message"]) for l in logs] == [("TRADE", "bought TCS")]
     assert (await world.get("/api/bot/logs?limit=0")).status_code == 422
+
+
+# ── db.py: the frozen schema and the session ─────────────────────────────────
+
+import db  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+
+SCHEMA_GOLDEN = {
+    "tradio.bot_logs": "id:INTEGER! timestamp:DATETIME! level:VARCHAR! message:TEXT!",
+    "tradio.bot_positions": "id:INTEGER! ticker:VARCHAR! entry_price:FLOAT! current_price:FLOAT stop_loss:FLOAT target_1:FLOAT target_2:FLOAT quantity:INTEGER! pnl:FLOAT conviction:FLOAT thesis:TEXT strategy:VARCHAR! entry_date:DATETIME hold_days_min:INTEGER hold_days_max:INTEGER is_open:BOOLEAN! updated_at:DATETIME!",
+    "tradio.bot_scan_results": "id:INTEGER! date:VARCHAR! ticker:VARCHAR! fundamental_score:FLOAT tier:VARCHAR climate_score:INTEGER action:VARCHAR! skip_reason:VARCHAR conviction:FLOAT llm_thesis:TEXT recorded_at:DATETIME!",
+    "tradio.bot_status": "id:INTEGER! status:VARCHAR! climate_score:INTEGER climate_regime:VARCHAR circuit_breaker:VARCHAR! last_heartbeat:DATETIME daily_pnl:FLOAT open_positions_count:INTEGER!",
+    "tradio.users": "id:INTEGER! clerk_id:VARCHAR username:VARCHAR! virtual_balance:NUMERIC! goal:VARCHAR",
+    "tradio.orders": "id:INTEGER! user_id:INTEGER! ticker_symbol:VARCHAR! order_side:ENUM! quantity:INTEGER! execution_price:NUMERIC! realized_pnl:NUMERIC status:ENUM! trade_reason:ENUM timestamp:DATETIME!",
+    "tradio.portfolio": "id:INTEGER! user_id:INTEGER! ticker_symbol:VARCHAR! total_quantity:INTEGER! avg_buy_price:NUMERIC!",
+    "tradio.watchlist": "id:INTEGER! user_id:INTEGER! ticker_symbol:VARCHAR! added_at:DATETIME!",
+}
+
+
+def test_db_schema_is_frozen():
+    """Tables, columns, types and nullability (`!` = NOT NULL) are what production has. Change = owner decision."""
+    got = {
+        t.fullname: " ".join(
+            f"{c.name}:{'ENUM' if 'Enum' in repr(c.type) else str(c.type).split('(')[0]}{'' if c.nullable else '!'}"
+            for c in t.columns
+        )
+        for t in db.Base.metadata.sorted_tables
+    }
+    assert got == SCHEMA_GOLDEN
+
+
+def test_db_keys_and_uniques():
+    t = db.Base.metadata.tables
+    assert {fk.target_fullname for fk in t["tradio.portfolio"].foreign_keys} == {"tradio.users.id"}
+    assert t["tradio.users"].c.username.unique and t["tradio.users"].c.clerk_id.unique
+    assert any(c.name == "uq_watchlist_user_ticker" for c in t["tradio.watchlist"].constraints)
+
+
+async def test_db_roundtrip_and_session_dependency(monkeypatch, tmp_path):
+    """get_db yields a working session on DATABASE_URL; enums come back as enums; engine is built once."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 't.db'}")
+    db.sessions.cache_clear()
+    factory = db.sessions()
+    assert db.sessions() is factory
+    engine = factory.kw["bind"]
+    engine.update_execution_options(schema_translate_map={"tradio": None})  # SQLite has no schemas
+    async with engine.begin() as conn:
+        await conn.run_sync(db.Base.metadata.create_all)
+    async for s in db.get_db():
+        u = db.User(username="u", clerk_id="uid")
+        s.add(u)
+        await s.flush()
+        s.add(db.Order(user_id=u.id, ticker_symbol="TCS", order_side=db.OrderSide.BUY, quantity=1, execution_price=10))
+        await s.commit()
+        o = (await s.execute(select(db.Order))).scalar_one()
+        assert (o.order_side, o.status, o.trade_reason) == (db.OrderSide.BUY, db.OrderStatus.EXECUTED, None)
+        assert float(u.virtual_balance) == 100000.0
+    await engine.dispose()
+    db.sessions.cache_clear()
+
+
+def test_db_missing_url_fails_loudly(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    db.sessions.cache_clear()
+    with pytest.raises(KeyError):
+        db.sessions()
