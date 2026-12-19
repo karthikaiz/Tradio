@@ -108,3 +108,84 @@ AlgoBot's calls are from `Algobot/broker.py` and `portfolio.py`: `/health`, `/ap
 ## Line budget implied by these verdicts
 
 Keep and shrink: trade (188→~110), prices (467+259+75+130→~250), db (236→~170), app/auth/routes/bot/watchlist/user/orders/portfolio (~700→~450). Cut: stream (292), fundamentals (157), coach (459 unless slimmed to ≤150), log_redaction (95→~15), migrate/seed/schemas/api (~140). That lands at ≈ 1,100–1,300 app lines, inside the 2k target.
+
+---
+
+# Frontend, workflows and infra inventory (Read 2/2, 19 Dec 2026)
+
+Frontend = 6,822 lines, 10 routes, 19 components, 5 `lib/` files. Calls are from `grep` of `api.*`, `usePriceStream`, `fetch`.
+
+## Pages (route → backend calls → verdict)
+
+| Route | Lines | Backend calls | Verdict | Reason |
+|---|---|---|---|---|
+| `/` landing | 335 | multi-price (3 index tickers, 60 s) | **cut to a sign-in page** | Marketing hero + index tiles; redirects signed-in users to `/dashboard`. Nothing here is needed to paper-trade |
+| `/sign-in`, `/sign-up` | 298 + 289 | Supabase auth only | **merge** into one auth page | Two near-identical forms. Sign-up is only needed if the owner wants other users |
+| `/forgot-password`, `/auth/reset-password`, `/auth/callback` | 96 + 113 + 61 | Supabase auth only | **keep callback + reset, cut forgot** if the owner has no other users; else keep all | Password recovery for one owner is a Supabase dashboard action |
+| `/dashboard` | 165 | multi-price (indices), StockList (multi-price + SSE), categories, health score, onboarding | **keep, slim** | Watchlist + search + prices are the trading entry point. Index strip, categories, health score, onboarding cut (below) |
+| `/stock/[ticker]` | 250 | price (3 s poll), history (ChartPanel), buy/sell/coach/market-status (OrderForm) | **keep** | The trade screen: chart + order form |
+| `/portfolio` | 29 | portfolio (context), orders, portfolio/history | **keep** | Holdings, orders and P&L are the point. History chart is a nice-to-have: cut unless backend keeps it |
+| `/bot` | 382 | bot/status, positions, scan-results, logs | **keep (read-only)** | Owner's rule: the page reads `tradio.bot_*` |
+
+## Components
+
+| Component | Lines | Used by | Verdict | Reason |
+|---|---|---|---|---|
+| `OrderForm` | 582 | stock page | **keep, shrink** | Buy/sell form. Carries coach call, trade-reason picker, market-status check; most of the size is styling |
+| `Navbar` | 509 | landing, TerminalShell | **cut to ≈ 60 lines** | Search, index strip, profile/username editor, theme toggle; only sign-out + links are needed |
+| `ChartPanel` | 388 | stock page | **keep** | Candles from `/api/market/history` (`lightweight-charts`) |
+| `PortfolioPanel` | 328 | portfolio page | **keep, shrink** | Holdings + orders table |
+| `OnboardingModal` | 298 | dashboard | **cut** | Goal picker for new learners; the owner and AlgoBot do not need it (backend `PATCH /api/user/goal` goes with it) |
+| `MarketWatch` | 227 | **nobody** | **delete (dead)** | Never imported |
+| `HealthScoreWidget` | 204 | dashboard | **cut** | "Discipline score" gimmick; needs `/api/portfolio/health` |
+| `MarketCategories` | 177 | landing, dashboard | **cut** | Gainers/losers/active/stable; backend `/api/market/categories` is the heaviest route (memory spikes, why swap exists) |
+| `SearchBox` | 175 | dashboard | **keep, merge with Navbar search** | Two search boxes; one is enough |
+| `StockList` + `StockRow` | 146 + 111 | dashboard | **keep, merge** | The watchlist table; one component |
+| `PortfolioChart` | 139 | PortfolioPanel | **cut** | Equity curve from `/api/portfolio/history` |
+| `ui/TickerTape` 112, `ui/GlassCard` 82, `ui/PageTransition` 24, `ui/LiveDot` 14 | 232 | **nobody** | **delete (dead)** | Never imported |
+| `ui/AnimatedNumber` | 56 | dashboard, stock page | **cut** | Cosmetic count-up; also the main reason for `framer-motion` |
+| `BottomTabBar` 91, `TerminalSidebar` 81, `StatusBar` 66, `TerminalShell` 25 | 263 | shell | **merge** into one layout | Four files for one nav frame |
+| `ThemeProvider` | 16 | layout | **cut** | One theme is enough (drops `next-themes`) |
+
+## `lib/` and config
+
+| File | Lines | Verdict | Reason |
+|---|---|---|---|
+| `api.ts` | 362 | **keep, shrink to ≈ 120** | 150 of the lines are TypeScript types, ~half for cut features (coach, health, goal, categories, watchlist if cut) |
+| `trading-context.tsx` | 124 | **keep, slim** | Portfolio + watchlist state. Watchlist has two stores (server and localStorage): keep the server one only |
+| `auth-context.tsx` | 71 | **keep** | Supabase session + token |
+| `price-stream.ts` | 60 | **decide with backend** | SSE ticks from `/api/stream/prices`. The backend stream and this hook go together: keep both or cut both (design task) |
+| `ticker-names.ts` | 107 | **cut** | Hand-typed ticker→name map for ~100 stocks; the backend search already returns names |
+| `supabase.ts` 6, `proxy.ts` 5, `next.config.ts` 17 | 28 | keep (`proxy.ts` is a no-op: **delete**) | `proxy.ts` only returns `NextResponse.next()` |
+| `next.config.ts` | 17 | **keep, fix** | Hard-codes two private dev IPs in `allowedDevOrigins`; rewrite `/api/*` to `NEXT_PUBLIC_API_URL` is the real wiring |
+| `package.json` deps | — | **drop** `framer-motion`, `next-themes` | Only cosmetic animation and theming |
+| `frontend/README.md`, `AGENTS.md`, `CLAUDE.md`, 5 `public/*.svg` (empty files) | — | **delete** | Create-next-app leftovers |
+
+## Frontend bugs found
+
+- **F1** Index tiles (`NIFTY 50`, `SENSEX`, `BANK NIFTY` on `/` and `/dashboard`) request `^NSEI`, `^BSESN`, `^NSEBANK`. Nothing in the backend resolves those (a yfinance leftover), so each errors and the `catch { /* silently ignore */ }` hides it: the tiles are silently empty. Their "change" is also measured against the first price fetched in the session, not the previous close.
+- **F2** Stock page (`app/stock/[ticker]/page.tsx:38`): `setPrevPrice((p) => (p !== null ? price : null))` starts at `null` and can only stay `null`, so the day change and change % never show.
+- **F3** `allowedDevOrigins` in `next.config.ts` hard-codes private IPs.
+- **F4** `lib/price-stream.ts` connects straight to `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`), unlike every other call (relative `/api/*`), so it breaks if that variable is unset in the frontend build.
+- **F5** Many calls are `catch {}` with no message (watchlist, portfolio refresh, index strip): failures are invisible to the user.
+
+## Workflows and infra
+
+| Item | Lines | Verdict | Reason |
+|---|---|---|---|
+| `.github/workflows/deploy-backend.yml` | 32 | **keep, add tests** | Deploys on push to `main` touching `backend/**`; **no tests run first** (CI task). `--ha=false` correct |
+| `.github/workflows/refresh-instruments.yml` | 70 | **keep (required)** | Weekly snapshot. Its commit is `[skip ci]` so it never deploys: the snapshot only reaches production on the next backend change (root of the 2-month staleness). Fix: let it trigger the deploy, e.g. `workflow_dispatch` of deploy after commit. Also installs `ijson`, which `requirements.txt` lacks (baseline failures) |
+| `.github/workflows/migrate-db.yml` | 37 | **cut** | Manual seed + migrate of a *fresh* Postgres; schema is frozen and production exists. Also the only caller of `seed.py`/`migrate.py` |
+| `backend/Dockerfile` | 20 | **keep, edit later** | Single uvicorn worker, correct. Entrypoint `app.main:app` changes to `app:app` after the rewrite |
+| `backend/fly.toml` | 56 | **keep, trim** | Always-on is right. Comments are stale (yfinance, "auto-stop", swap rationale); `swap_size_mb = 512` is a workaround for the categories route: revisit after it is cut. Concurrency soft 20 / hard 30 is fine for AlgoBot + a few browsers |
+| `backend/vercel.json`, `backend/api/index.py` | 5 + 6 | **delete** | Vercel serverless entry for a backend that moved to Fly |
+| `backend/FLY_MIGRATION.md` | 63 | **delete** | Migration is done; says auto-stop and "frontend stays on Vercel" (both out of date). Facts worth keeping go in `README.md` |
+| root `vercel.json` | 9 | **keep, unverified** | `experimentalServices` pointing at `frontend/`; hosting still unknown (next task) |
+
+## Dead weight tally
+
+Pages/components never imported: `MarketWatch`, `TickerTape`, `GlassCard`, `PageTransition`, `LiveDot` = **459 lines**. Cut as cosmetic or off-purpose (landing hero, Navbar extras, Onboarding, HealthScore, Categories, PortfolioChart, AnimatedNumber, ThemeProvider, ticker-names, forgot-password, proxy, sign-up merge) ≈ **2,600 lines**. Conservative result: ≈ 3.2k lines, under the 3.5k target without touching the kept pages' logic.
+
+## Backend routes the kept frontend calls (input for the contract goldens)
+
+`GET /api/market/multi-price`, `/api/market/history`, `/api/market/search`, `/api/market/status` (OrderForm), `GET /api/portfolio`, `/api/orders`, `POST /api/trade/buy|sell`, `GET /api/bot/status|positions|scan-results|logs`, plus (undecided) `/api/watchlist` GET/POST/DELETE, `/api/stream/prices`, `/api/portfolio/history`, `/api/coach/feedback`, `/api/user/profile|username`. Cut with their pages: `/api/market/categories`, `/api/portfolio/health`, `/api/user/goal`, `/api/market/price` (merged into multi-price).
