@@ -189,3 +189,8 @@ Pages/components never imported: `MarketWatch`, `TickerTape`, `GlassCard`, `Page
 ## Backend routes the kept frontend calls (input for the contract goldens)
 
 `GET /api/market/multi-price`, `/api/market/history`, `/api/market/search`, `/api/market/status` (OrderForm), `GET /api/portfolio`, `/api/orders`, `POST /api/trade/buy|sell`, `GET /api/bot/status|positions|scan-results|logs`, plus (undecided) `/api/watchlist` GET/POST/DELETE, `/api/stream/prices`, `/api/portfolio/history`, `/api/coach/feedback`, `/api/user/profile|username`. Cut with their pages: `/api/market/categories`, `/api/portfolio/health`, `/api/user/goal`, `/api/market/price` (merged into multi-price).
+
+## Frontend hosting (found 19 Dec 2026)
+- The Next.js app is deployed on **Vercel**, team `karthik-c-rs-projects`, project `tradio`: GitHub deployments by `vercel[bot]` (18 Production, 4 Preview). Latest Production deploy 19 Dec 2026 17:27 UTC, state `success`: `tradio-1cu46lj4o-karthik-c-rs-projects.vercel.app`. The stable alias is not visible from here (Vercel CLI token invalid).
+- Deploys happen on every push, so the frontend revamp ships when `main` is pushed; Vercel check failures on commits are expected per memory note (free limit).
+- `fly ssh ... printenv FRONTEND_URL` exited 1 (not needed: hosting is established).
