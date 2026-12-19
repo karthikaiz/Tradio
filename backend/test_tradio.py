@@ -534,3 +534,150 @@ def test_db_missing_url_fails_loudly(monkeypatch):
     db.sessions.cache_clear()
     with pytest.raises(KeyError):
         db.sessions()
+
+
+# ── prices.py: session, token lookup, quotes with bounded waits, market hours ─
+
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+import time  # noqa: E402
+from datetime import date  # noqa: E402
+
+import prices  # noqa: E402
+
+
+class Angel:
+    """Fake SmartConnect for prices.py: `rows` = {token: ltp}; counts calls; `delay` blocks like a hung socket."""
+
+    def __init__(self, rows=None):
+        self.rows, self.quote_calls, self.delay, self.fail = rows or {}, [], 0, None
+
+    def getMarketData(self, mode, ex):
+        self.quote_calls.append(ex["NSE"])
+        time.sleep(self.delay)
+        if self.fail:
+            return {"status": False, "message": self.fail}
+        return {"status": True, "data": {"fetched": [
+            {"symbolToken": t, "ltp": self.rows[t], "close": 99.0} for t in ex["NSE"] if t in self.rows], "unfetched": []}}
+
+    def searchScrip(self, exchange, q):
+        found = [{"exchange": "NSE", "tradingsymbol": "NEWCO-EQ", "symboltoken": "777"}] if q == "NEWCO" else []
+        return {"status": True, "data": found}
+
+    def getCandleData(self, p):
+        return {"status": True, "data": [["2026-12-18T09:15:00+05:30", 100, 110, 90, 105, 1000]]}
+
+
+@pytest.fixture
+def angel(monkeypatch):
+    a = Angel({TOKENS["RELIANCE"]: 2500.0, TOKENS["TCS"]: 4000.0})
+    monkeypatch.setattr(prices.session, "_client", a)
+    monkeypatch.setattr(prices.session, "expires_at", time.time() + 3600)
+    monkeypatch.setattr(prices, "tokens", dict(TOKENS))
+    monkeypatch.setattr(prices, "_absent", {})
+    return a
+
+
+def ist(y, m, d, h, mi):
+    return datetime(y, m, d, h, mi, tzinfo=prices.IST)
+
+
+def test_market_hours():
+    assert prices.market_status(ist(2026, 12, 18, 10, 0)) == {"open": True, "reason": "", "next_open": None}
+    assert prices.market_status(ist(2026, 12, 18, 9, 14))["reason"] == "Market not yet open — trading starts at 9:15 AM IST"
+    s = prices.market_status(ist(2026, 12, 18, 15, 30))
+    assert (s["open"], s["reason"], s["next_open"]) == (False, "Market closed — trading ended at 3:30 PM IST",
+                                                         "2026-12-21T09:15:00+05:30")
+    assert prices.market_status(ist(2026, 12, 19, 11, 0))["reason"] == "Market closed — Saturday"
+    h = prices.market_status(ist(2026, 12, 25, 11, 0))   # Christmas, a Friday: next open skips the weekend
+    assert (h["reason"], h["next_open"]) == ("Market closed — public holiday", "2026-12-28T09:15:00+05:30")
+
+
+def test_holiday_table_covers_the_current_year():
+    assert max(d.year for d in prices.HOLIDAYS) >= date.today().year, "add this year's NSE holidays to prices.HOLIDAYS"
+
+
+async def test_quotes_are_one_batch_call_with_a_cause_for_every_miss(angel):
+    q, e = await prices.get_quotes(["reliance", "TCS", "SBIN", "NOPE123"])
+    assert (q["RELIANCE"]["price"], q["RELIANCE"]["prev_close"], q["TCS"]["price"]) == (2500.0, 99.0, 4000.0)
+    assert e == {"SBIN": "Ticker missing from batch quote response", "NOPE123": "Symbol not found on NSE"}
+    assert len(angel.quote_calls) == 1 and set(angel.quote_calls[0]) == {TOKENS["RELIANCE"], TOKENS["TCS"], TOKENS["SBIN"]}
+
+
+async def test_symbol_missing_from_snapshot_is_looked_up_once(angel):
+    angel.rows["777"] = 12.5
+    q, _ = await prices.get_quotes(["NEWCO"])
+    assert q["NEWCO"]["price"] == 12.5 and prices.tokens["NEWCO"] == "777"
+
+
+async def test_quotes_are_chunked_at_50_tokens(angel, monkeypatch):
+    fake = {f"S{i}": str(10000 + i) for i in range(120)}
+    monkeypatch.setattr(prices, "tokens", fake)
+    angel.rows = {t: 1.0 for t in fake.values()}
+    q, e = await prices.get_quotes(list(fake))
+    assert (len(q), len(e), [len(c) for c in angel.quote_calls]) == (120, 0, [50, 50, 20])
+
+
+async def test_session_not_ready_fails_at_once_with_the_cause(monkeypatch):
+    monkeypatch.setattr(prices.session, "_client", None)
+    monkeypatch.setattr(prices.session, "last_error", "Angel login failed: bad totp")
+    t0 = time.monotonic()
+    q, e = await prices.get_quotes(["RELIANCE"])
+    assert not q and e["RELIANCE"] == "Angel session not ready: Angel login failed: bad totp"
+    assert time.monotonic() - t0 < 2
+
+
+async def test_angel_error_message_is_reported_and_retried_once(angel):
+    angel.fail = "invalid response from upstream"
+    q, e = await prices.get_quotes(["RELIANCE"])
+    assert not q and e["RELIANCE"] == "invalid response from upstream" and len(angel.quote_calls) == 2
+
+
+async def test_a_hung_angel_call_is_cut_off_inside_the_deadline(angel, monkeypatch):
+    monkeypatch.setattr(prices, "CALL_S", 0.1)
+    monkeypatch.setattr(prices, "DEADLINE_S", 0.5)
+    angel.delay = 1.0
+    t0 = time.monotonic()
+    q, e = await prices.get_quotes(["RELIANCE", "TCS"])
+    assert not q and set(e) == {"RELIANCE", "TCS"} and "timed out" in e["RELIANCE"]
+    assert time.monotonic() - t0 < 0.9
+
+
+async def test_get_price_raises_with_ticker_and_reason(angel):
+    assert await prices.get_price("tcs") == 4000.0
+    with pytest.raises(prices.PriceError) as err:
+        await prices.get_price("SBIN")
+    assert (err.value.ticker, err.value.reason) == ("SBIN", "Ticker missing from batch quote response")
+
+
+async def test_history_and_search(angel):
+    h = await prices.history("RELIANCE", "1d")
+    assert h["interval"] == "FIVE_MINUTE" and h["candles"][0] == {
+        "time": int(ist(2026, 12, 18, 9, 15).timestamp()), "open": 100.0, "high": 110.0, "low": 90.0, "close": 105.0, "volume": 1000}
+    with pytest.raises(prices.UnknownSymbol):
+        await prices.history("NOPE123", "1d")
+    assert await prices.search("NEWCO") == [{"ticker": "NEWCO", "name": "NEWCO", "exchange": "NSE"}]
+    assert await prices.search("ZZZ") == []
+
+
+async def test_keep_alive_logs_in_again_before_expiry(monkeypatch):
+    s, logins = prices.Session(), []
+
+    async def login():
+        logins.append(1)
+
+    monkeypatch.setattr(s, "login", login)
+    monkeypatch.setattr(prices, "SESSION_LIFE_S", 0.05)
+    monkeypatch.setattr(prices, "RELOGIN_BEFORE_S", 0)
+    task = asyncio.create_task(s.keep_alive())
+    await asyncio.sleep(0.2)
+    task.cancel()
+    assert len(logins) >= 2
+
+
+def test_angel_login_payloads_never_reach_the_logs(caplog):
+    lg = logging.getLogger("SmartApi")
+    with caplog.at_level(logging.INFO, logger="SmartApi"):
+        lg.info("request: %s", {"clientcode": "X", "password": "hunter2", "totp": "123456"})
+        lg.info("quote ok")
+    assert "hunter2" not in caplog.text and "quote ok" in caplog.text
