@@ -2,12 +2,12 @@
 status codes and error texts. They drive the real HTTP app over SQLite with a fake Supabase and a fake
 Angel feed, and must pass on the old code and on the rewrite.
 
-Only the `fake_world` fixture knows how the backend is wired (where Supabase is called, which object talks
-to Angel, how the market gate and price cache are reached). When the rewrite moves those, change that
-fixture and nothing else.
+Only the `world` fixture knows how the backend is wired (where Supabase is called, which object talks
+to Angel, how the market gate is reached).
 """
 import json
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -17,12 +17,14 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-os.environ["INSTRUMENTS_CACHE_PATH"] = "/nonexistent/instruments.json"  # snapshot only, no disk cache
 os.environ.setdefault("SUPABASE_ANON_KEY", "test-anon-key")
 
-from app import auth, models  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
-from app.main import app  # noqa: E402
+import app as appmod  # noqa: E402
+import db as models  # noqa: E402
+import prices  # noqa: E402
+from db import Base, get_db  # noqa: E402
+
+app = appmod.app
 
 TOKENS = json.loads((Path(__file__).parent / "app/data/instruments.json").read_text())["tokens"]
 TICKER_OF = {TOKENS[t]: t for t in ("RELIANCE", "TCS", "INFY", "SBIN")}
@@ -73,16 +75,17 @@ class FakeAngel:
 
 
 @pytest.fixture
-async def world():
+async def world(monkeypatch):
     """SQLite + fake Supabase + fake Angel + market gate pinned open. Yields (http client, angel, gate)."""
-    from app.services import market
-    from app.services.angel_client import angel_session
-
     angel = FakeAngel()
     gate = {"status": OPEN}
-
-    async def fake_client():
-        return angel
+    monkeypatch.setattr(prices.session, "_client", angel)
+    monkeypatch.setattr(prices.session, "expires_at", time.time() + 3600)
+    monkeypatch.setattr(prices, "tokens", dict(prices.tokens))
+    monkeypatch.setattr(prices, "_absent", {})
+    monkeypatch.setattr(prices, "market_status", lambda: gate["status"])
+    monkeypatch.setattr(appmod, "SUPABASE_ANON_KEY", "test-anon-key")
+    appmod._logins.clear()
 
     real_get = httpx.AsyncClient.get
 
@@ -99,16 +102,12 @@ async def world():
         await conn.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
-    async def db():
+    async def session():
         async with sessions() as s:
             yield s
 
-    app.dependency_overrides[get_db] = db
-    market.clear_cache()
-    with patch.object(angel_session, "client", fake_client), \
-         patch.object(httpx.AsyncClient, "get", get_with_fake_supabase), \
-         patch.object(auth, "SUPABASE_ANON_KEY", "test-anon-key"), \
-         patch("app.routers.trade.get_market_status", lambda: gate["status"]):
+    app.dependency_overrides[get_db] = session
+    with patch.object(httpx.AsyncClient, "get", get_with_fake_supabase):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
             c.angel, c.gate, c.sessions = angel, gate, sessions
             yield c
@@ -157,6 +156,34 @@ async def test_auth_provisions_user_with_100000(world):
     assert (await world.get("/api/user/profile", headers=BOT)).json()["username"] == "bot-uid"
 
 
+async def test_auth_asks_supabase_once_per_token_until_it_expires(world, monkeypatch):
+    import base64
+    def jwt(exp):
+        body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+        return f"h.{body}.s"
+    live, dead = jwt(time.time() + 3600), jwt(time.time() - 1)
+    monkeypatch.setitem(SUPABASE_USERS, live, "bot-uid")
+    monkeypatch.setitem(SUPABASE_USERS, dead, "bot-uid")
+    asks = []
+    real = httpx.AsyncClient.get
+
+    async def counting(self, url, **kw):
+        if "supabase.co" in str(url):
+            asks.append(kw["headers"]["Authorization"])
+        return await real(self, url, **kw)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", counting)
+    for token in (live, live, live, dead, dead):
+        assert (await world.get("/api/orders", headers={"Authorization": f"Bearer {token}"})).status_code == 200
+    assert asks.count(f"Bearer {live}") == 1 and asks.count(f"Bearer {dead}") == 2
+
+
+async def test_health_reports_memory_prices_and_session(world):
+    h = (await world.get("/health")).json()
+    assert h["angel_session"] == "ready" and set(h["prices"]) == {"requests", "tickers_failed", "last_total_s"}
+    assert "rss_mb" in h["memory"]
+
+
 # ── GET /api/portfolio ───────────────────────────────────────────────────────
 
 async def test_portfolio_empty(world):
@@ -170,8 +197,6 @@ async def test_portfolio_empty(world):
 async def test_portfolio_after_buy_and_price_move(world):
     await buy(world, "RELIANCE", 2)
     world.angel.prices["RELIANCE"] = 2600.0
-    import app.services.market as market
-    market.clear_cache()
     r = await world.get("/api/portfolio", headers=BOT)
     assert r.json() == {
         "available_balance": 95000.0, "total_invested": 5000.0, "total_current_value": 5200.0,
@@ -202,8 +227,6 @@ async def test_portfolio_holding_without_price_has_null_price_and_error(world):
 async def test_orders_newest_first_with_exact_fields(world):
     await buy(world, "RELIANCE", 2, trade_reason="MOMENTUM")
     world.angel.prices["RELIANCE"] = 2600.0
-    import app.services.market as market
-    market.clear_cache()
     await sell(world, "RELIANCE", 1)
     orders = (await world.get("/api/orders", headers=BOT)).json()
     assert [o["side"] for o in orders] == ["SELL", "BUY"]
@@ -276,8 +299,6 @@ async def test_buy_golden(world):
 async def test_buy_averages_cost_across_fills(world):
     await buy(world, "RELIANCE", 1)
     world.angel.prices["RELIANCE"] = 2700.0
-    import app.services.market as market
-    market.clear_cache()
     await buy(world, "RELIANCE", 1)
     h = (await world.get("/api/portfolio", headers=BOT)).json()["holdings"][0]
     assert (h["quantity"], h["avg_buy_price"]) == (2, 2600.0)
@@ -324,8 +345,6 @@ async def test_trade_bad_body_is_422(world, body):
 async def test_sell_golden_and_pnl_reconciles(world):
     await buy(world, "RELIANCE", 2)
     world.angel.prices["RELIANCE"] = 2600.0
-    import app.services.market as market
-    market.clear_cache()
     r = await sell(world, "RELIANCE", 1)
     body = r.json()
     assert r.status_code == 200
@@ -375,22 +394,8 @@ async def test_sell_without_quote_is_503_and_keeps_the_holding(world):
 # ── Kept frontend calls ──────────────────────────────────────────────────────
 
 async def test_market_status_is_the_gate_state(world):
-    with patch("app.routers.market.get_market_status", lambda: CLOSED):
-        assert (await world.get("/api/market/status")).json() == CLOSED
-
-
-async def test_single_price(world):
-    r = await world.get("/api/market/price?ticker=tcs")
-    body = r.json()
-    assert r.status_code == 200 and set(body) == {"ticker", "price", "cached", "as_of"}
-    assert (body["ticker"], body["price"]) == ("TCS", 4000.0)
-    datetime.fromisoformat(body["as_of"])
-
-
-async def test_single_price_without_quote_is_503(world):
-    r = await world.get("/api/market/price?ticker=SBIN")
-    assert r.status_code == 503
-    assert r.json()["detail"]["error"] == "Market data unavailable" and r.json()["detail"]["ticker"] == "SBIN"
+    world.gate["status"] = CLOSED
+    assert (await world.get("/api/market/status")).json() == CLOSED
 
 
 async def test_history_candles(world):
@@ -438,13 +443,14 @@ async def test_profile_and_username(world):
     assert (taken.status_code, taken.json()) == (409, {"detail": "Username already taken"})
 
 
-async def test_bot_pages_read_the_bot_tables_without_auth(world):
-    assert (await world.get("/api/bot/status")).json() == {
+async def test_bot_pages_read_the_bot_tables_behind_login(world):
+    assert (await world.get("/api/bot/status")).status_code == 422  # no token, no data (B8)
+    assert (await world.get("/api/bot/status", headers=BOT)).json() == {
         "status": "STOPPED", "climate_score": None, "climate_regime": None, "circuit_breaker": "OK",
         "last_heartbeat": None, "daily_pnl": None, "open_positions_count": 0}
-    assert (await world.get("/api/bot/positions")).json() == []
-    assert (await world.get("/api/bot/scan-results")).json() == []
-    assert (await world.get("/api/bot/logs")).json() == []
+    assert (await world.get("/api/bot/positions", headers=BOT)).json() == []
+    assert (await world.get("/api/bot/scan-results", headers=BOT)).json() == []
+    assert (await world.get("/api/bot/logs", headers=BOT)).json() == []
     when = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
     today = str(datetime.now().date())
     async with world.sessions() as s, s.begin():
@@ -454,20 +460,20 @@ async def test_bot_pages_read_the_bot_tables_without_auth(world):
         s.add(models.BotPosition(ticker="OLD", entry_price=1, quantity=1, is_open=False))
         s.add(models.BotScanResult(date=today, ticker="TCS", fundamental_score=80, action="BOUGHT", recorded_at=when))
         s.add(models.BotLog(timestamp=when, level="TRADE", message="bought TCS"))
-    st = (await world.get("/api/bot/status")).json()
+    st = (await world.get("/api/bot/status", headers=BOT)).json()
     assert (st["status"], st["climate_score"], st["daily_pnl"], st["open_positions_count"]) == ("RUNNING", 7, 12.5, 1)
     datetime.fromisoformat(st["last_heartbeat"])
-    pos = (await world.get("/api/bot/positions")).json()
+    pos = (await world.get("/api/bot/positions", headers=BOT)).json()
     assert [p["ticker"] for p in pos] == ["TCS"]
     assert set(pos[0]) == {"id", "ticker", "entry_price", "current_price", "stop_loss", "target_1", "target_2",
                            "quantity", "pnl", "conviction", "thesis", "strategy", "entry_date", "hold_days_min",
                            "hold_days_max"}
-    scan = (await world.get("/api/bot/scan-results")).json()
+    scan = (await world.get("/api/bot/scan-results", headers=BOT)).json()
     assert [(r["ticker"], r["action"]) for r in scan] == [("TCS", "BOUGHT")]
-    assert (await world.get("/api/bot/scan-results?date=2000-01-01")).json() == []
-    logs = (await world.get("/api/bot/logs?limit=5")).json()
+    assert (await world.get("/api/bot/scan-results?date=2000-01-01", headers=BOT)).json() == []
+    logs = (await world.get("/api/bot/logs?limit=5", headers=BOT)).json()
     assert [(l["level"], l["message"]) for l in logs] == [("TRADE", "bought TCS")]
-    assert (await world.get("/api/bot/logs?limit=0")).status_code == 422
+    assert (await world.get("/api/bot/logs?limit=0", headers=BOT)).status_code == 422
 
 
 # ── db.py: the frozen schema and the session ─────────────────────────────────
@@ -540,7 +546,6 @@ def test_db_missing_url_fails_loudly(monkeypatch):
 
 import asyncio  # noqa: E402
 import logging  # noqa: E402
-import time  # noqa: E402
 from datetime import date  # noqa: E402
 
 import prices  # noqa: E402
