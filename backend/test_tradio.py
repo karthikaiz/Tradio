@@ -1,0 +1,470 @@
+"""Contract goldens: every request AlgoBot and the kept frontend make, with exact paths, fields,
+status codes and error texts. They drive the real HTTP app over SQLite with a fake Supabase and a fake
+Angel feed, and must pass on the old code and on the rewrite.
+
+Only the `fake_world` fixture knows how the backend is wired (where Supabase is called, which object talks
+to Angel, how the market gate and price cache are reached). When the rewrite moves those, change that
+fixture and nothing else.
+"""
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+os.environ["INSTRUMENTS_CACHE_PATH"] = "/nonexistent/instruments.json"  # snapshot only, no disk cache
+os.environ.setdefault("SUPABASE_ANON_KEY", "test-anon-key")
+
+from app import auth, models  # noqa: E402
+from app.database import Base, get_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+TOKENS = json.loads((Path(__file__).parent / "app/data/instruments.json").read_text())["tokens"]
+TICKER_OF = {TOKENS[t]: t for t in ("RELIANCE", "TCS", "INFY", "SBIN")}
+OPEN = {"open": True, "reason": "", "next_open": None}
+CLOSED = {"open": False, "reason": "Weekend", "next_open": "2026-12-21T09:15:00+05:30"}
+BOT = {"Authorization": "Bearer bot-jwt"}  # Supabase says this token is user "bot-uid"
+SUPABASE_USERS = {"bot-jwt": "bot-uid", "other-jwt": "other-uid"}
+
+
+class FakeAngel:
+    """What the Angel SDK object answers. `down` makes every call raise, like a dead upstream."""
+
+    def __init__(self):
+        self.prices = {"RELIANCE": 2500.0, "TCS": 4000.0, "INFY": 1500.0}  # SBIN: no quote
+        self.down = False
+
+    def _check(self):
+        if self.down:
+            raise ConnectionError("angel down")
+
+    def getMarketData(self, mode, exchange_tokens):
+        self._check()
+        rows = [
+            {"symbolToken": t, "tradingSymbol": f"{TICKER_OF[t]}-EQ", "ltp": self.prices[TICKER_OF[t]]}
+            for t in exchange_tokens["NSE"]
+            if TICKER_OF.get(t) in self.prices
+        ]
+        return {"status": True, "data": {"fetched": rows, "unfetched": []}}
+
+    def ltpData(self, exchange, trading_symbol, token):
+        self._check()
+        ticker = TICKER_OF[token]
+        if ticker not in self.prices:
+            return {"status": False, "message": "Invalid Token"}
+        return {"status": True, "data": {"ltp": self.prices[ticker]}}
+
+    def getCandleData(self, params):
+        self._check()
+        return {"status": True, "data": [["2026-12-18T09:15:00+05:30", 100, 110, 90, 105, 1000]]}
+
+    def searchScrip(self, exchange, q):
+        self._check()
+        return {"status": True, "data": [
+            {"exchange": "NSE", "tradingsymbol": "RELIANCE-EQ"},
+            {"exchange": "NSE", "tradingsymbol": "RELIANCE-EQ"},
+            {"exchange": "BSE", "tradingsymbol": "RELIANCE"},
+        ]}
+
+
+@pytest.fixture
+async def world():
+    """SQLite + fake Supabase + fake Angel + market gate pinned open. Yields (http client, angel, gate)."""
+    from app.services import market
+    from app.services.angel_client import angel_session
+
+    angel = FakeAngel()
+    gate = {"status": OPEN}
+
+    async def fake_client():
+        return angel
+
+    real_get = httpx.AsyncClient.get
+
+    async def get_with_fake_supabase(self, url, **kw):
+        if "supabase.co/auth/v1/user" not in str(url):
+            return await real_get(self, url, **kw)
+        jwt = kw["headers"]["Authorization"].removeprefix("Bearer ")
+        if jwt in SUPABASE_USERS:
+            return httpx.Response(200, json={"id": SUPABASE_USERS[jwt]})
+        return httpx.Response(401, json={"msg": "bad jwt"})
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", execution_options={"schema_translate_map": {"tradio": None}})
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+    async def db():
+        async with sessions() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = db
+    market.clear_cache()
+    with patch.object(angel_session, "client", fake_client), \
+         patch.object(httpx.AsyncClient, "get", get_with_fake_supabase), \
+         patch.object(auth, "SUPABASE_ANON_KEY", "test-anon-key"), \
+         patch("app.routers.trade.get_market_status", lambda: gate["status"]):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            c.angel, c.gate, c.sessions = angel, gate, sessions
+            yield c
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+async def buy(c, ticker="RELIANCE", qty=2, **extra):
+    return await c.post("/api/trade/buy", headers=BOT, json={"ticker": ticker, "quantity": qty, **extra})
+
+
+async def sell(c, ticker="RELIANCE", qty=1, **extra):
+    return await c.post("/api/trade/sell", headers=BOT, json={"ticker": ticker, "quantity": qty, **extra})
+
+
+# ── /health ──────────────────────────────────────────────────────────────────
+
+async def test_health(world):
+    r = await world.get("/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
+# ── Supabase JWT auth ────────────────────────────────────────────────────────
+
+async def test_auth_header_missing_is_422(world):
+    assert (await world.get("/api/portfolio")).status_code == 422
+
+
+async def test_auth_not_bearer_is_401(world):
+    r = await world.get("/api/portfolio", headers={"Authorization": "Token abc"})
+    assert (r.status_code, r.json()) == (401, {"detail": "Missing or invalid Authorization header"})
+
+
+async def test_auth_bad_jwt_is_401(world):
+    r = await world.get("/api/portfolio", headers={"Authorization": "Bearer nope"})
+    assert (r.status_code, r.json()) == (401, {"detail": "Invalid token"})
+
+
+async def test_auth_provisions_user_with_100000(world):
+    r = await world.get("/api/portfolio", headers=BOT)
+    assert r.status_code == 200
+    assert r.json()["available_balance"] == 100000.0
+    again = await world.get("/api/portfolio", headers=BOT)  # second login reuses the same user
+    assert again.json()["available_balance"] == 100000.0
+    assert (await world.get("/api/user/profile", headers=BOT)).json()["username"] == "bot-uid"
+
+
+# ── GET /api/portfolio ───────────────────────────────────────────────────────
+
+async def test_portfolio_empty(world):
+    r = await world.get("/api/portfolio", headers=BOT)
+    assert r.json() == {
+        "available_balance": 100000.0, "total_invested": 0, "total_current_value": 0,
+        "total_unrealized_pnl": 0.0, "total_unrealized_pnl_pct": 0.0, "total_realized_pnl": 0.0, "holdings": [],
+    }
+
+
+async def test_portfolio_after_buy_and_price_move(world):
+    await buy(world, "RELIANCE", 2)
+    world.angel.prices["RELIANCE"] = 2600.0
+    import app.services.market as market
+    market.clear_cache()
+    r = await world.get("/api/portfolio", headers=BOT)
+    assert r.json() == {
+        "available_balance": 95000.0, "total_invested": 5000.0, "total_current_value": 5200.0,
+        "total_unrealized_pnl": 200.0, "total_unrealized_pnl_pct": 4.0, "total_realized_pnl": 0.0,
+        "holdings": [{
+            "ticker": "RELIANCE", "quantity": 2, "avg_buy_price": 2500.0, "current_price": 2600.0,
+            "invested_value": 5000.0, "current_value": 5200.0, "unrealized_pnl": 200.0,
+            "unrealized_pnl_pct": 4.0, "error": None,
+        }],
+    }
+
+
+async def test_portfolio_holding_without_price_has_null_price_and_error(world):
+    # SBIN is held but the feed has no quote for it: the holding says so instead of inventing a price.
+    async with world.sessions() as s, s.begin():
+        s.add(models.User(clerk_id="bot-uid", username="bot-uid", virtual_balance=1000))
+        await s.flush()
+        s.add(models.Portfolio(user_id=1, ticker_symbol="SBIN", total_quantity=3, avg_buy_price=800))
+    h = (await world.get("/api/portfolio", headers=BOT)).json()["holdings"][0]
+    assert h["ticker"] == "SBIN" and h["quantity"] == 3 and h["avg_buy_price"] == 800.0
+    assert h["current_price"] is None and h["current_value"] is None and h["unrealized_pnl"] is None
+    assert h["invested_value"] == 2400.0
+    assert h["error"] == "Ticker missing from batch quote response"
+
+
+# ── GET /api/orders ──────────────────────────────────────────────────────────
+
+async def test_orders_newest_first_with_exact_fields(world):
+    await buy(world, "RELIANCE", 2, trade_reason="MOMENTUM")
+    world.angel.prices["RELIANCE"] = 2600.0
+    import app.services.market as market
+    market.clear_cache()
+    await sell(world, "RELIANCE", 1)
+    orders = (await world.get("/api/orders", headers=BOT)).json()
+    assert [o["side"] for o in orders] == ["SELL", "BUY"]
+    sell_o, buy_o = orders
+    assert set(sell_o) == {"order_id", "ticker", "side", "quantity", "execution_price", "realized_pnl",
+                           "status", "trade_reason", "timestamp"}
+    assert (sell_o["ticker"], sell_o["quantity"], sell_o["execution_price"]) == ("RELIANCE", 1, 2600.0)
+    assert (sell_o["realized_pnl"], sell_o["status"], sell_o["trade_reason"]) == (100.0, "EXECUTED", None)
+    assert (buy_o["realized_pnl"], buy_o["trade_reason"], buy_o["execution_price"]) == (None, "MOMENTUM", 2500.0)
+    datetime.fromisoformat(buy_o["timestamp"])
+
+
+async def test_orders_limit_offset_and_bounds(world):
+    for _ in range(3):
+        await buy(world, "RELIANCE", 1)
+    assert len((await world.get("/api/orders?limit=2", headers=BOT)).json()) == 2
+    assert len((await world.get("/api/orders?limit=2&offset=2", headers=BOT)).json()) == 1
+    assert (await world.get("/api/orders?limit=0", headers=BOT)).status_code == 422
+    assert (await world.get("/api/orders?limit=501", headers=BOT)).status_code == 422
+
+
+async def test_orders_are_per_user(world):
+    await buy(world)
+    other = {"Authorization": "Bearer other-jwt"}
+    assert (await world.get("/api/orders", headers=other)).json() == []
+
+
+# ── GET /api/market/multi-price ──────────────────────────────────────────────
+
+async def test_multi_price_mixed_results_with_per_ticker_errors(world):
+    r = await world.get("/api/market/multi-price?tickers=reliance, TCS,SBIN,NOPE123")
+    assert r.status_code == 200
+    p = r.json()["prices"]
+    assert list(p) == ["RELIANCE", "TCS", "SBIN", "NOPE123"]
+    assert p["RELIANCE"]["price"] == 2500.0 and p["RELIANCE"]["error"] is None
+    datetime.fromisoformat(p["RELIANCE"]["as_of"])
+    assert p["TCS"]["price"] == 4000.0
+    assert p["SBIN"] == {"price": None, "as_of": None, "error": "Ticker missing from batch quote response"}
+    assert p["NOPE123"]["price"] is None and p["NOPE123"]["as_of"] is None
+    assert p["NOPE123"]["error"].startswith("Symbol")  # "Symbol not found on NSE" or "Symbol lookup unavailable: …"
+
+
+async def test_multi_price_empty_list(world):
+    assert (await world.get("/api/market/multi-price?tickers=,")).json() == {"prices": {}}
+
+
+async def test_multi_price_requires_tickers_param(world):
+    assert (await world.get("/api/market/multi-price")).status_code == 422
+
+
+async def test_multi_price_upstream_down_reports_error_per_ticker_not_5xx(world):
+    world.angel.down = True
+    r = await world.get("/api/market/multi-price?tickers=RELIANCE")
+    assert r.status_code == 200
+    assert r.json()["prices"]["RELIANCE"]["price"] is None
+    assert "angel down" in r.json()["prices"]["RELIANCE"]["error"]
+
+
+# ── POST /api/trade/buy ──────────────────────────────────────────────────────
+
+async def test_buy_golden(world):
+    r = await buy(world, "reliance ", 2)
+    assert r.status_code == 200
+    body = r.json()
+    assert body == {"order_id": body["order_id"], "ticker": "RELIANCE", "quantity": 2,
+                    "execution_price": 2500.0, "total_cost": 5000.0, "new_balance": 95000.0}
+    assert isinstance(body["order_id"], int)
+
+
+async def test_buy_averages_cost_across_fills(world):
+    await buy(world, "RELIANCE", 1)
+    world.angel.prices["RELIANCE"] = 2700.0
+    import app.services.market as market
+    market.clear_cache()
+    await buy(world, "RELIANCE", 1)
+    h = (await world.get("/api/portfolio", headers=BOT)).json()["holdings"][0]
+    assert (h["quantity"], h["avg_buy_price"]) == (2, 2600.0)
+
+
+async def test_buy_insufficient_balance_is_400(world):
+    r = await buy(world, "RELIANCE", 41)  # 41 × 2500 = 102,500 > 100,000
+    assert (r.status_code, r.json()) == (400, {"detail": {
+        "error": "Insufficient balance", "required": 102500.0, "available": 100000.0}})
+    assert (await world.get("/api/orders", headers=BOT)).json() == []
+
+
+async def test_buy_market_closed_is_400(world):
+    world.gate["status"] = CLOSED
+    r = await buy(world)
+    assert (r.status_code, r.json()) == (400, {"detail": {
+        "error": "Market closed", "reason": "Weekend", "next_open": "2026-12-21T09:15:00+05:30"}})
+
+
+async def test_buy_without_quote_is_503_and_changes_nothing(world):
+    r = await buy(world, "SBIN", 1)
+    assert r.status_code == 503
+    d = r.json()["detail"]
+    assert (d["error"], d["ticker"]) == ("Market data unavailable", "SBIN") and d["reason"]
+    assert (await world.get("/api/portfolio", headers=BOT)).json()["available_balance"] == 100000.0
+
+
+async def test_buy_unknown_symbol_is_503(world):
+    r = await buy(world, "NOPE123", 1)
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "Market data unavailable"
+
+
+@pytest.mark.parametrize("body", [
+    {"ticker": "RELIANCE", "quantity": 0}, {"ticker": "RELIANCE", "quantity": -1},
+    {"ticker": "", "quantity": 1}, {"ticker": "X" * 21, "quantity": 1}, {"quantity": 1},
+    {"ticker": "RELIANCE", "quantity": 1, "trade_reason": "BECAUSE"},
+])
+async def test_trade_bad_body_is_422(world, body):
+    assert (await world.post("/api/trade/buy", headers=BOT, json=body)).status_code == 422
+
+
+# ── POST /api/trade/sell ─────────────────────────────────────────────────────
+
+async def test_sell_golden_and_pnl_reconciles(world):
+    await buy(world, "RELIANCE", 2)
+    world.angel.prices["RELIANCE"] = 2600.0
+    import app.services.market as market
+    market.clear_cache()
+    r = await sell(world, "RELIANCE", 1)
+    body = r.json()
+    assert r.status_code == 200
+    assert body == {"order_id": body["order_id"], "ticker": "RELIANCE", "quantity": 1,
+                    "execution_price": 2600.0, "proceeds": 2600.0, "realized_pnl": 100.0, "new_balance": 97600.0}
+    p = (await world.get("/api/portfolio", headers=BOT)).json()
+    assert p["total_realized_pnl"] == 100.0 and p["holdings"][0]["quantity"] == 1
+    # cash + cost of what is still held − realized P&L = the starting 100,000
+    assert p["available_balance"] + p["total_invested"] - p["total_realized_pnl"] == 100000.0
+
+
+async def test_sell_all_removes_the_holding(world):
+    await buy(world, "RELIANCE", 2)
+    await sell(world, "RELIANCE", 2)
+    p = (await world.get("/api/portfolio", headers=BOT)).json()
+    assert p["holdings"] == [] and p["available_balance"] == 100000.0
+
+
+async def test_sell_without_position_is_400(world):
+    r = await sell(world, "TCS")
+    assert (r.status_code, r.json()) == (400, {"detail": {"error": "No position found", "ticker": "TCS"}})
+
+
+async def test_sell_more_than_held_is_400(world):
+    await buy(world, "RELIANCE", 2)
+    r = await sell(world, "RELIANCE", 3)
+    assert (r.status_code, r.json()) == (400, {"detail": {
+        "error": "Insufficient holdings", "requested": 3, "available": 2}})
+
+
+async def test_sell_market_closed_is_400(world):
+    await buy(world, "RELIANCE", 1)
+    world.gate["status"] = CLOSED
+    assert (await sell(world)).json()["detail"]["error"] == "Market closed"
+
+
+async def test_sell_without_quote_is_503_and_keeps_the_holding(world):
+    async with world.sessions() as s, s.begin():
+        s.add(models.User(clerk_id="bot-uid", username="bot-uid", virtual_balance=1000))
+        await s.flush()
+        s.add(models.Portfolio(user_id=1, ticker_symbol="SBIN", total_quantity=3, avg_buy_price=800))
+    r = await sell(world, "SBIN", 1)
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "Market data unavailable"
+    assert (await world.get("/api/portfolio", headers=BOT)).json()["holdings"][0]["quantity"] == 3
+
+
+# ── Kept frontend calls ──────────────────────────────────────────────────────
+
+async def test_market_status_is_the_gate_state(world):
+    with patch("app.routers.market.get_market_status", lambda: CLOSED):
+        assert (await world.get("/api/market/status")).json() == CLOSED
+
+
+async def test_single_price(world):
+    r = await world.get("/api/market/price?ticker=tcs")
+    body = r.json()
+    assert r.status_code == 200 and set(body) == {"ticker", "price", "cached", "as_of"}
+    assert (body["ticker"], body["price"]) == ("TCS", 4000.0)
+    datetime.fromisoformat(body["as_of"])
+
+
+async def test_single_price_without_quote_is_503(world):
+    r = await world.get("/api/market/price?ticker=SBIN")
+    assert r.status_code == 503
+    assert r.json()["detail"]["error"] == "Market data unavailable" and r.json()["detail"]["ticker"] == "SBIN"
+
+
+async def test_history_candles(world):
+    r = await world.get("/api/market/history?ticker=RELIANCE&period=5d")
+    ts = int(datetime(2026, 12, 18, 9, 15, tzinfo=timezone.utc).timestamp()) - 5 * 3600 - 1800
+    assert r.json() == {"ticker": "RELIANCE", "period": "5d", "interval": "FIFTEEN_MINUTE", "candles": [
+        {"time": ts, "open": 100.0, "high": 110.0, "low": 90.0, "close": 105.0, "volume": 1000}]}
+
+
+async def test_history_errors(world):
+    assert (await world.get("/api/market/history?ticker=RELIANCE&period=9y")).status_code == 400
+    r = await world.get("/api/market/history?ticker=NOPE123")
+    assert (r.status_code, r.json()) == (404, {"detail": {"error": "Symbol not found", "ticker": "NOPE123"}})
+
+
+async def test_search_dedupes_and_keeps_nse_only(world):
+    r = await world.get("/api/market/search?q=reli")
+    assert r.json() == {"results": [{"ticker": "RELIANCE", "name": "Reliance", "exchange": "NSE"}]}
+    assert (await world.get("/api/market/search?q=r")).status_code == 422
+
+
+async def test_watchlist_add_list_duplicate_remove(world):
+    h = BOT
+    assert (await world.get("/api/watchlist", headers=h)).json() == {"tickers": []}
+    r = await world.post("/api/watchlist", headers=h, json={"ticker": " tcs "})
+    assert (r.status_code, r.json()) == (201, {"ticker": "TCS"})
+    await world.post("/api/watchlist", headers=h, json={"ticker": "INFY"})
+    assert (await world.get("/api/watchlist", headers=h)).json() == {"tickers": ["TCS", "INFY"]}
+    dup = await world.post("/api/watchlist", headers=h, json={"ticker": "TCS"})
+    assert (dup.status_code, dup.json()) == (409, {"detail": "TCS is already in your watchlist"})
+    assert (await world.delete("/api/watchlist/tcs", headers=h)).status_code == 204
+    gone = await world.delete("/api/watchlist/TCS", headers=h)
+    assert (gone.status_code, gone.json()) == (404, {"detail": "TCS not in your watchlist"})
+    assert (await world.post("/api/watchlist", headers=h, json={"ticker": "  "})).json() == {"detail": "Ticker cannot be empty"}
+
+
+async def test_profile_and_username(world):
+    assert (await world.get("/api/user/profile", headers=BOT)).json() == {"username": "bot-uid", "goal": None}
+    r = await world.patch("/api/user/username", headers=BOT, json={"username": " Algo_Bot1 "})
+    assert (r.status_code, r.json()) == (200, {"username": "Algo_Bot1"})
+    bad = await world.patch("/api/user/username", headers=BOT, json={"username": "no spaces!"})
+    assert (bad.status_code, bad.json()) == (400, {"detail": "Username must be 3–20 characters: letters, numbers, underscores only"})
+    other = {"Authorization": "Bearer other-jwt"}
+    taken = await world.patch("/api/user/username", headers=other, json={"username": "Algo_Bot1"})
+    assert (taken.status_code, taken.json()) == (409, {"detail": "Username already taken"})
+
+
+async def test_bot_pages_read_the_bot_tables_without_auth(world):
+    assert (await world.get("/api/bot/status")).json() == {
+        "status": "STOPPED", "climate_score": None, "climate_regime": None, "circuit_breaker": "OK",
+        "last_heartbeat": None, "daily_pnl": None, "open_positions_count": 0}
+    assert (await world.get("/api/bot/positions")).json() == []
+    assert (await world.get("/api/bot/scan-results")).json() == []
+    assert (await world.get("/api/bot/logs")).json() == []
+    when = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
+    today = str(datetime.now().date())
+    async with world.sessions() as s, s.begin():
+        s.add(models.BotStatus(status="RUNNING", climate_score=7, climate_regime="BULL", last_heartbeat=when,
+                               daily_pnl=12.5, open_positions_count=1))
+        s.add(models.BotPosition(ticker="TCS", entry_price=4000, quantity=2, entry_date=when, thesis="t"))
+        s.add(models.BotPosition(ticker="OLD", entry_price=1, quantity=1, is_open=False))
+        s.add(models.BotScanResult(date=today, ticker="TCS", fundamental_score=80, action="BOUGHT", recorded_at=when))
+        s.add(models.BotLog(timestamp=when, level="TRADE", message="bought TCS"))
+    st = (await world.get("/api/bot/status")).json()
+    assert (st["status"], st["climate_score"], st["daily_pnl"], st["open_positions_count"]) == ("RUNNING", 7, 12.5, 1)
+    datetime.fromisoformat(st["last_heartbeat"])
+    pos = (await world.get("/api/bot/positions")).json()
+    assert [p["ticker"] for p in pos] == ["TCS"]
+    assert set(pos[0]) == {"id", "ticker", "entry_price", "current_price", "stop_loss", "target_1", "target_2",
+                           "quantity", "pnl", "conviction", "thesis", "strategy", "entry_date", "hold_days_min",
+                           "hold_days_max"}
+    scan = (await world.get("/api/bot/scan-results")).json()
+    assert [(r["ticker"], r["action"]) for r in scan] == [("TCS", "BOUGHT")]
+    assert (await world.get("/api/bot/scan-results?date=2000-01-01")).json() == []
+    logs = (await world.get("/api/bot/logs?limit=5")).json()
+    assert [(l["level"], l["message"]) for l in logs] == [("TRADE", "bought TCS")]
+    assert (await world.get("/api/bot/logs?limit=0")).status_code == 422
