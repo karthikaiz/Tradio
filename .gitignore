@@ -13,5 +13,6 @@ backend/logs/
 __pycache__/
 *.pyc
 .pytest_cache/
-AlgoBotSTOP
+AlgoBot
+STOP
 .watchdog-allow-push
