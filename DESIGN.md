@@ -29,8 +29,8 @@ Rule for every line: *does a user or AlgoBot need it to paper-trade correctly?* 
 - Fetch the price **before** opening the transaction (B3). Then one transaction: `SELECT … FOR UPDATE` on the user
   row and the holding (B1), check cash/shares, write holding + order + balance together.
 - Realized P&L = (sell − average cost) × qty, stored on the order, as now.
-- Portfolio: a holding with no price shows `current_price: null` and the totals are `null`, not valued at cost (B2).
-- Invariant tested after random buy/sell sequences: `cash + Σ cost basis + Σ realized P&L = starting cash`.
+- Portfolio: a holding with no price shows `current_price: null` and its `error`. Totals stay numbers (AlgoBot formats them with `:,.0f`, so `null` would crash it) and count that holding at cost, i.e. it adds no unrealized P&L (B2 narrowed, not removed).
+- Invariant tested after random buy/sell sequences: `cash + Σ cost basis − Σ realized P&L = starting cash` (to within the half-paisa rounding of the stored average price).
 
 ## Routes kept / cut
 Keep: `/health`, `/api/portfolio`, `/api/orders`, `/api/trade/buy|sell`, `/api/market/multi-price|status|history|search`,

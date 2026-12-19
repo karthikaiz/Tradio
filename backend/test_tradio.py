@@ -681,3 +681,130 @@ def test_angel_login_payloads_never_reach_the_logs(caplog):
         lg.info("request: %s", {"clientcode": "X", "password": "hunter2", "totp": "123456"})
         lg.info("quote ok")
     assert "hunter2" not in caplog.text and "quote ok" in caplog.text
+
+
+# ── trade.py: fills, portfolio, orders; cash, holdings and P&L reconcile ─────
+
+import random  # noqa: E402
+
+import trade  # noqa: E402
+
+START = 100_000
+
+
+@pytest.fixture
+async def ledger(angel, monkeypatch):
+    """A SQLite session with one user holding 100,000 cash, the market open, and the fake Angel quoting
+    RELIANCE 2500, TCS 4000. Yields (session, user id)."""
+    monkeypatch.setattr(prices, "market_status", lambda *a: OPEN)
+    monkeypatch.setattr(trade, "SLIPPAGE_BPS", 0.0)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", execution_options={"schema_translate_map": {"tradio": None}})
+    async with engine.begin() as conn:
+        await conn.run_sync(db.Base.metadata.create_all)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+        u = db.User(username="u", clerk_id="uid")
+        s.add(u)
+        await s.commit()
+        yield s, u.id
+    await engine.dispose()
+
+
+def reserve(pf):
+    """cash + cost of what is held − realized P&L: always the starting cash."""
+    return pf["available_balance"] + pf["total_invested"] - pf["total_realized_pnl"]
+
+
+async def test_buy_then_sell_fills_at_the_quote_and_books_pnl(ledger, angel):
+    s, uid = ledger
+    b = await trade.buy(s, uid, "RELIANCE", 4, db.TradeReason.NEWS)
+    assert (b["execution_price"], b["total_cost"], b["new_balance"]) == (2500.0, 10000.0, 90000.0)
+    angel.rows[TOKENS["RELIANCE"]] = 2600.0
+    r = await trade.sell(s, uid, "RELIANCE", 3, None)
+    assert (r["execution_price"], r["proceeds"], r["realized_pnl"], r["new_balance"]) == (2600.0, 7800.0, 300.0, 97800.0)
+    pf = await trade.portfolio(s, uid)
+    assert pf["holdings"][0]["quantity"] == 1 and pf["total_realized_pnl"] == 300.0 and reserve(pf) == START
+    o = await trade.orders(s, uid, 10, 0)
+    assert [(x["side"], x["trade_reason"]) for x in o] == [("SELL", None), ("BUY", "NEWS")]
+
+
+async def test_slippage_moves_buys_up_and_sells_down(ledger, monkeypatch):
+    s, uid = ledger
+    monkeypatch.setattr(trade, "SLIPPAGE_BPS", 10.0)   # 0.10 %
+    assert (await trade.buy(s, uid, "RELIANCE", 1, None))["execution_price"] == 2502.5
+    assert (await trade.sell(s, uid, "RELIANCE", 1, None))["execution_price"] == 2497.5
+
+
+async def test_rejections_change_nothing(ledger, angel, monkeypatch):
+    s, uid = ledger
+    with pytest.raises(trade.Rejected) as e:
+        await trade.buy(s, uid, "RELIANCE", 41, None)   # 102,500 > 100,000
+    assert (e.value.status, e.value.detail) == (400, {"error": "Insufficient balance", "required": 102500.0, "available": 100000.0})
+    with pytest.raises(trade.Rejected) as e:
+        await trade.sell(s, uid, "RELIANCE", 1, None)
+    assert e.value.detail == {"error": "No position found", "ticker": "RELIANCE"}
+    await trade.buy(s, uid, "RELIANCE", 1, None)
+    with pytest.raises(trade.Rejected) as e:
+        await trade.sell(s, uid, "RELIANCE", 2, None)
+    assert e.value.detail == {"error": "Insufficient holdings", "requested": 2, "available": 1}
+    with pytest.raises(trade.Rejected) as e:
+        await trade.buy(s, uid, "SBIN", 1, None)        # no quote: not a guess, an error
+    assert (e.value.status, e.value.detail["error"], e.value.detail["ticker"]) == (503, "Market data unavailable", "SBIN")
+    monkeypatch.setattr(prices, "market_status", lambda *a: CLOSED)
+    with pytest.raises(trade.Rejected) as e:
+        await trade.sell(s, uid, "RELIANCE", 1, None)
+    assert e.value.detail == {"error": "Market closed", "reason": "Weekend", "next_open": CLOSED["next_open"]}
+    pf = await trade.portfolio(s, uid)
+    assert (pf["available_balance"], len(pf["holdings"]), len(await trade.orders(s, uid, 10, 0))) == (97500.0, 1, 1)
+
+
+async def test_the_price_is_fetched_before_any_row_is_touched(ledger, monkeypatch):
+    s, uid = ledger
+    seen = []
+
+    async def slow_quote(t):
+        seen.append(s.in_transaction())   # a transaction open here would hold the row locks through the Angel call
+        return 2500.0
+    monkeypatch.setattr(prices, "get_price", slow_quote)
+    await trade.buy(s, uid, "RELIANCE", 1, None)
+    await trade.sell(s, uid, "RELIANCE", 1, None)
+    assert seen == [False, False]
+
+
+async def test_portfolio_without_a_quote_shows_null_and_counts_at_cost(ledger, angel):
+    s, uid = ledger
+    s.add(db.Portfolio(user_id=uid, ticker_symbol="SBIN", total_quantity=3, avg_buy_price=800))
+    await s.commit()
+    await trade.buy(s, uid, "RELIANCE", 1, None)
+    angel.rows[TOKENS["RELIANCE"]] = 2600.0
+    pf = await trade.portfolio(s, uid)
+    sbin = next(h for h in pf["holdings"] if h["ticker"] == "SBIN")
+    assert sbin["current_price"] is None and sbin["unrealized_pnl"] is None and sbin["error"]
+    assert (pf["total_invested"], pf["total_current_value"], pf["total_unrealized_pnl"]) == (4900.0, 5000.0, 100.0)
+    assert await trade.portfolio(s, 999) is None
+
+
+async def test_random_trading_always_reconciles(ledger, angel):
+    """200 random buys and sells at random 2-dp prices: holdings never go negative, and cash + cost − realized
+    stays at the starting cash to within the paisa rounding of the stored average price."""
+    s, uid = ledger
+    rnd = random.Random(7)
+    held = {"RELIANCE": 0, "TCS": 0}
+    drift = 0.0   # each averaging buy may round avg_buy_price by up to half a paisa per share held
+    for _ in range(200):
+        t = rnd.choice(list(held))
+        angel.rows[TOKENS[t]] = round(rnd.uniform(500, 3000), 2)
+        qty = rnd.randint(1, 5)
+        try:
+            if rnd.random() < 0.55:
+                await trade.buy(s, uid, t, qty, None)
+                drift += 0.005 * (held[t] + qty) if held[t] else 0
+                held[t] += qty
+            else:
+                await trade.sell(s, uid, t, qty, None)
+                held[t] -= qty
+        except trade.Rejected as e:
+            assert e.detail["error"] in ("Insufficient balance", "No position found", "Insufficient holdings")
+        pf = await trade.portfolio(s, uid)
+        assert {h["ticker"]: h["quantity"] for h in pf["holdings"]} == {k: v for k, v in held.items() if v}
+        assert pf["available_balance"] >= 0
+        assert abs(reserve(pf) - START) <= drift + 1e-6
