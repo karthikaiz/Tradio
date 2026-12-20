@@ -813,3 +813,9 @@ async def test_random_trading_always_reconciles(ledger, angel):
         assert {h["ticker"]: h["quantity"] for h in pf["holdings"]} == {k: v for k, v in held.items() if v}
         assert pf["available_balance"] >= 0
         assert abs(reserve(pf) - START) <= drift + 1e-6
+
+
+def test_2027_holidays_close_the_market():
+    st = prices.market_status(datetime(2027, 1, 26, 11, 0, tzinfo=prices.IST))
+    assert (st["open"], st["reason"]) == (False, "Market closed — public holiday")
+    assert st["next_open"] == "2027-01-27T09:15:00+05:30"
