@@ -39,26 +39,25 @@ the database; it talks to Supabase Auth directly with the public anon key.
 | Ledger corruption by races (double spend, double sell) | Quote fetched before the transaction; `SELECT … FOR UPDATE` on user + holding; one commit for balance/holding/order; reconcile invariant tested | SQLite ignores `FOR UPDATE`, so locking is only exercised on Postgres — not tested locally |
 | Fills at wrong/stale prices | No quote → 503, never a guess; market-hours gate; holiday table test fails when the year isn't covered | Holiday list must be extended every year |
 | Bad input | Pydantic: ticker 1–20 chars, `quantity > 0` int, enum `trade_reason`, username regex, `limit ≤ 500` | — |
-| Stall / resource exhaustion on a 256 MB VM | Bounded waits (18 s request, 7 s per Angel call, 20 s login); background re-login; always-on machine; Fly concurrency soft 20 / hard 30 | `/api/market/*` is unauthenticated: anyone can spend Angel quota and CPU. <!-- TODO confirm: acceptable, or put market routes behind login / rate limit? --> |
+| Stall / resource exhaustion on a 256 MB VM | Bounded waits (18 s request, 7 s per Angel call, 20 s login); background re-login; always-on machine; Fly concurrency soft 20 / hard 30 | `/api/market/*` is unauthenticated: anyone can spend Angel quota and CPU. Accepted for a personal app (Owner, 24 Dec 2026). |
 | Tampered instruments snapshot | Workflow asserts ≥1000 symbols and known tickers before committing | Workflow has `contents: write` and redeploys main; protected by GitHub repo access only |
-| Bot data exposed to the internet | `/api/bot/*` now requires login (B8) | Any signed-in user can read AlgoBot's positions, thesis and logs. <!-- TODO confirm: restrict /bot to the owner's account? --> |
+| Bot data exposed to the internet | `/api/bot/*` now requires login (B8) | Any signed-in user can read AlgoBot's positions, thesis and logs. Accepted: single-user app (Owner, 24 Dec 2026). |
 
 ## Accepted risks / out of scope
 - **It's paper money.** No payments, KYC, PII beyond email + username, or real orders — so no PCI/financial-grade
   controls, no 2FA requirement, no audit trail beyond the orders journal.
 - **Open account creation**: any Supabase user is provisioned with ₹1,00,000 on first call. Fine while sign-up is
-  closed or harmless. <!-- TODO confirm: is Supabase email sign-up enabled for this project? -->
+  closed or harmless. Sign-up state not verified; accepted as a personal app (Owner, 24 Dec 2026).
 - **Token revocation lag**: a revoked JWT keeps working against Tradio until its `exp` (Supabase default ~1 h).
 - **CORS** allows `http://localhost:3000/3001`, `FRONTEND_URL` and any `https://*.vercel.app` origin with credentials.
-  Accepted because auth is a Bearer header the attacker's page doesn't have, not a cookie.
-  <!-- TODO confirm: narrow the *.vercel.app regex to the project's own preview domain? -->
+  Accepted because auth is a Bearer header the attacker's page doesn't have, not a cookie. Accepted for a personal app; narrow it if the app ever gets other users.
 - **500 bodies name the exception** (`{"detail": "TypeError: ..."}`) so AlgoBot's alerts show the cause. Accepted
   information disclosure; keep secrets out of exception messages.
 - **Supabase anon key is public** in the frontend bundle by design; protection of the `tradio` tables against direct
-  anon/authenticated access relies on Supabase RLS / grants. <!-- TODO confirm: RLS enabled (or no anon grants) on schema tradio? -->
+  anon/authenticated access relies on Supabase RLS / grants. Not verified; accepted risk for a personal app (Owner, 24 Dec 2026).
 - **AlgoBot writes the DB directly**, bypassing the API's checks for `bot_*` tables — trusted actor.
 - **No rate limiting or WAF** beyond Fly's concurrency limits; DDoS is out of scope.
-- Supply-chain risk of unpinned `requirements.txt` and `^` npm ranges is accepted for now. <!-- TODO confirm -->
+- Unpinned `requirements.txt` and `^` npm ranges: the weekly maintenance routine pins them and bumps safely each week (Owner, 24 Dec 2026).
 
 ## Secrets handling
 - **Where they live:** backend secrets in Fly.io (`fly secrets`) and GitHub Actions secrets (`FLY_API_TOKEN`);
@@ -69,4 +68,4 @@ the database; it talks to Supabase Auth directly with the public anon key.
 - **Rules:** never write a `.env`, never print or log a secret, never ask for one, never commit one. Local work uses
   fakes (`test_tradio.py`, `scripts/dry_run.py`, the verify skill's harness) and needs no secrets.
 - **If one leaks:** rotate at the source (Angel One portal, Supabase dashboard, Fly token), update Fly/Vercel/GitHub,
-  redeploy outside AlgoBot's hours. <!-- TODO confirm: who rotates, and is there a written procedure? -->
+  redeploy outside AlgoBot's hours. The owner rotates; this section is the procedure.

@@ -6,8 +6,8 @@
   exact ledger, so my paper P&L means something before real money is involved.*
 - **The owner**, through the web app: watch what AlgoBot holds and does (`/bot`, `/portfolio`) and place the odd
   manual paper trade. Job: *trust the numbers at a glance.*
-- Anyone else with a Supabase login gets an account with ₹1,00,000 on first sign-in. Whether other people are meant
-  to use Tradio at all is unclear. <!-- TODO confirm: is Tradio single-owner (+ AlgoBot) or open to other users? Is Supabase sign-up open? -->
+- Anyone else with a Supabase login gets an account with ₹1,00,000 on first sign-in. Tradio is for the owner
+  (plus AlgoBot) only; other users are not a goal (Owner, 24 Dec 2026). Sign-up/RLS state is not tracked: accepted risk.
 
 ## Core flows (ranked)
 1. **AlgoBot trades**: password login → JWT → `GET /api/market/multi-price` → `POST /api/trade/buy|sell` →
@@ -33,7 +33,7 @@
 
 ## Non-goals
 - Real-money trading or routing orders to a broker. Angel One is used only for quotes.
-- Derivatives, intraday margin/leverage, short selling, limit/stop orders. <!-- TODO confirm: market orders only, long-only, is that final? -->
+- Derivatives, intraday margin/leverage, short selling, limit/stop orders. Final: market orders, long-only (Owner, 24 Dec 2026).
 - An AI coach, portfolio "health scores", categories, live SSE streams, onboarding, landing pages (all cut in the
   2026 revamp; `FEATURES.md` has the reasons).
 - Multi-exchange support (NSE equities only), mobile apps, social features.

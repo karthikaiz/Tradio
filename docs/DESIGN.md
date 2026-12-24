@@ -10,8 +10,7 @@ Concise rules only. The detailed target architecture, route keep/cut list and fa
 - **Type:** Geist Sans for UI, Geist Mono for the wordmark and dense status rows; `tabular-nums` everywhere so
   figures line up.
 - **Components:** a handful of global classes (`.card`, `.input`, `.btn`, `.up/.down/.muted`, plain `table`) plus
-  Tailwind v4 utilities. No component library, no animation library, no theming (light mode was cut).
-  <!-- TODO confirm: dark-only is intentional and permanent -->
+  Tailwind v4 utilities. No component library, no animation library, no theming (light mode was cut). Dark-only is permanent (Owner, 24 Dec 2026).
 - **Money:** always `inr()` from `lib/api.ts` (en-IN grouping, ₹); `—` for unknown, never `₹0`.
 - Spacing is Tailwind's default scale; 4 px radius; content max width `max-w-5xl`.
 
@@ -21,14 +20,14 @@ Concise rules only. The detailed target architecture, route keep/cut list and fa
 - **Errors, not silence:** show API errors inline (per ticker in tables, a banner per page). Keep the last good data
   when a poll fails (`useApi`).
 - **Empty states say what to do next** ("Your watchlist is empty. Search for a stock and use ★ on its page.").
-- **Loading:** pages render nothing until data or the session is known; no skeletons or spinners. <!-- TODO confirm -->
+- **Loading:** pages render nothing until data or the session is known; no skeletons or spinners. Kept as is: single user, fast API.
 - **Auth:** `Shell` redirects signed-out users to `/`; signed-in users skip sign-in.
 - **Accessibility bar:** semantic tables, native inputs/buttons, visible focus border on inputs; losses also carry a minus
-  sign, gains don't (colour is the main signal). <!-- TODO confirm: target level (e.g. WCAG AA contrast for --muted on --bg) -->
+  sign, gains don't (colour is the main signal). Target: readable for the owner (good contrast, resizable text, keyboard use where easy); no formal WCAG work (Owner, 24 Dec 2026).
 - Polling, not streaming: watchlist every 5 s, `/bot` every 30 s.
 
 ## Engineering design
-- **Shape:** Next.js 16 (App Router; every page is a client component) on Vercel <!-- TODO confirm: where the frontend is actually deployed (SPEC says unknown) --> → relative `/api/*` rewritten to the FastAPI
+- **Shape:** Next.js 16 (App Router; every page is a client component) on Vercel (Vercel team `karthik-c-rs-projects`, project `tradio`, deployed from GitHub; see FEATURES.md) → relative `/api/*` rewritten to the FastAPI
   backend on Fly.io (`NEXT_PUBLIC_API_URL`) → Supabase Postgres (schema `tradio`) and Angel One SmartAPI for quotes.
   Supabase Auth issues the JWT; the backend checks it with Supabase once per token.
 - **Backend boundaries:** `app.py` (routes, auth, CORS, health) · `db.py` (frozen schema models, session) ·
