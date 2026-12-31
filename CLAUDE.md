@@ -62,3 +62,6 @@ small enough to read in an afternoon.
 - First message, before any tool call: `PLAN:` + 3 plain-English bullets (what, why, how proven).
 - Last message: `SUMMARY:` + 5 bullets — Did / Result (numbers) / Why it matters / Progress toward SPEC goal / Next.
 - Every Bash call gets a short plain-English description. Say in one line when you hit a problem or change approach.
+
+## Principles and verification
+Before product, design or security decisions, read docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md. Prove every change with .claude/skills/verify/SKILL.md.
