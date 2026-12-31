@@ -13,7 +13,7 @@ Everything here runs locally against fakes. Production (Supabase project `etnpvq
 "AlgoBot dry run 13/13", "no console errors on /portfolio". Any change to an AlgoBot route must keep the goldens in
 `backend/test_tradio.py` green **unchanged** (paths, fields, status codes, error texts are a contract).
 
-## 1. Static gate (always; all verified 24 Dec 2026)
+## 1. Static gate (always; all verified 31 Dec 2026)
 Backend (Python 3.12 venv in `backend/.venv`; create with
 `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt`):
 ```bash

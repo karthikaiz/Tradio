@@ -25,6 +25,8 @@ frontend `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABAS
 ## Deploy
 Push to `main`: GitHub Actions runs the tests, then `flyctl deploy` (`backend/**` only). Do it outside AlgoBot's hours
 (weekdays 06:00–18:30 IST). `refresh-instruments.yml` re-bakes the symbol snapshot on Sundays and redeploys.
+The frontend is the Vercel project `tradio` (https://tradio-seven.vercel.app): every push to `main` deploys it to
+production; it proxies `/api/*` to `NEXT_PUBLIC_API_URL` (`next.config.ts` rewrite).
 
 ## Size: before → after
 | | Before | After |
