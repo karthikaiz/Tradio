@@ -264,11 +264,14 @@ export const api = {
   getPrice: (ticker: string, signal?: AbortSignal) =>
     request<MarketPrice>(`/api/market/price?ticker=${encodeURIComponent(ticker)}`, { signal }),
 
-  getMultiPrice: (tickers: string[], signal?: AbortSignal) =>
-    request<MultiPriceResponse>(
-      `/api/market/multi-price?tickers=${encodeURIComponent(tickers.join(","))}`,
-      { signal }
-    ),
+  // Index symbols (^NSEI, ^BSESN…) are yfinance names Angel can't resolve: never send them. Each one cost an Angel
+  // symbol lookup per poll and pushed the account into Angel's rate limit, which AlgoBot shares.
+  getMultiPrice: (tickers: string[], signal?: AbortSignal) => {
+    const stocks = tickers.filter((t) => !t.startsWith("^"));
+    return stocks.length
+      ? request<MultiPriceResponse>(`/api/market/multi-price?tickers=${encodeURIComponent(stocks.join(","))}`, { signal })
+      : Promise.resolve<MultiPriceResponse>({ prices: {} });
+  },
 
   getHistory: (ticker: string, period = "1d", signal?: AbortSignal) =>
     request<HistoryResponse>(

@@ -30,10 +30,11 @@ async def _uid(authorization: str = Header(...), db: AsyncSession = Depends(get_
 
 # ── Market lists, ticker, one price ──────────────────────────────────────────
 
-NSE_LARGECAPS = [
+NSE_LARGECAPS = [   # every symbol must be in the instruments snapshot: an unknown one costs an Angel lookup per refresh
+
     "RELIANCE", "TCS", "HDFCBANK", "INFY", "BHARTIARTL", "ICICIBANK", "SBIN", "HINDUNILVR", "ITC", "KOTAKBANK",
     "LT", "AXISBANK", "BAJFINANCE", "ASIANPAINT", "MARUTI", "WIPRO", "ULTRACEMCO", "TITAN", "SUNPHARMA", "NESTLEIND",
-    "POWERGRID", "NTPC", "TECHM", "HCLTECH", "ONGC", "JSWSTEEL", "TATAMOTORS", "TATASTEEL", "ADANIENT", "ADANIPORTS",
+    "POWERGRID", "NTPC", "TECHM", "HCLTECH", "ONGC", "JSWSTEEL", "TMPV", "TATASTEEL", "ADANIENT", "ADANIPORTS",
 ]
 _categories: dict = {"at": 0.0, "data": None}   # every open home page polls this; one Angel call per 30 s serves all
 
