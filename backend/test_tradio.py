@@ -517,6 +517,11 @@ async def test_ui_categories_quotes_and_price(world):
     assert (await world.get("/api/market/categories")).json() == {"gainers": [], "losers": [], "active": [], "stable": []}
 
 
+def test_ui_market_lists_only_use_snapshot_symbols():
+    # an unknown symbol costs an Angel symbol lookup on every refresh (shared rate limit with AlgoBot)
+    assert [t for t in ui.NSE_LARGECAPS if t not in TOKENS] == []
+
+
 async def test_ui_portfolio_history_replays_orders_over_daily_closes(world):
     assert (await world.get("/api/portfolio/history", headers=BOT)).json() == {"points": []}
     await buy(world, qty=2)   # 2 x 2500
