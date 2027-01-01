@@ -27,7 +27,7 @@ Frontend (`cd frontend`; `npm ci` if `node_modules` is missing):
 ```bash
 npx tsc --noEmit    # exit 0
 npm run lint        # eslint, exit 0
-npx next build      # compiles all 6 routes; catches what tsc doesn't (server/client boundaries)
+npx next build      # compiles all 12 routes; catches what tsc doesn't (server/client boundaries)
 ```
 There are no frontend unit tests; the browser pass in step 3 is the test.
 
@@ -123,14 +123,18 @@ localStorage.setItem("sb-placeholder-auth-token", JSON.stringify({access_token: 
   user: {id: "local-uid", aud: "authenticated", role: "authenticated", email: "local@test"}}));
 location.href = "/dashboard";
 ```
-Key flows (check each with `get_page_text` / screenshot, then `read_console_messages` onlyErrors):
-1. `/stock/RELIANCE` — price ₹2,500.00, chart renders, enter a quantity, **Buy** → "Bought N @ ₹2,500.00", cash drops.
-2. `/portfolio` — cash/invested/value/P&L cards, the holding row, orders newest first.
-3. `/dashboard` — search (≥2 chars) → pick → stock page; ★ adds to watchlist; watchlist shows live prices, ✕ removes.
-4. `/bot` — renders "STOPPED" with empty tables against an empty DB (no error banner).
-5. Signed out (clear localStorage) — every page redirects to `/`.
-Edge: mobile viewport (`resize_window` preset mobile) on `/portfolio`; a ticker with no quote (SBIN) shows its error
-text, not ₹0. Flows 1–2 were verified this way on 24 Dec 2026 with no console errors.
+Key flows (check each with `get_page_text` / screenshot, then `read_console_messages` onlyErrors). This is the
+original UI restored on 1 Jan 2027: terminal-style labels, left sidebar, bottom status bar.
+1. `/dashboard` — first visit shows the onboarding tour (click **SKIP** via `find`; it is remembered in localStorage),
+   then PORTFOLIO_HEALTH, MARKET_OVERVIEW tabs (TOP_GAINERS…, from `/api/market/categories`), WATCHLIST_PRIMARY with
+   prices refreshing every 5 s (`/api/market/quotes`).
+2. `/stock/RELIANCE` — ₹2,500.00, chart (AREA/CANDLE, 1d…1y), enter QTY → `_EXECUTE_BUY` → "why this trade" reasons →
+   AI_COACH card (locally: "Add a GROQ_API_KEY…") → EXECUTE BUY → "✓ BOUGHT 2 RELIANCE @ ₹2,500.00", balance drops.
+3. `/portfolio` — CASH LEFT / INVESTED / PROFIT, PORTFOLIO_VALUE chart (needs ≥2 points: the fake candle is dated
+   18 Dec 2026, so backdate the local order with `sqlite3 <tmp>/tradio.db "update orders set timestamp='2026-12-18 04:00:00'"`),
+   HOLDINGS_/ORDERS_ tabs.
+4. `/bot` — BOT_MONITOR renders "bot offline" with empty panels against an empty DB.
+Edge: a ticker with no quote (SBIN) shows its error, not ₹0. All four flows verified this way on 1 Jan 2027.
 
 ## 4. Report and clean up
 PASS/FAIL per success check with evidence (test counts, status codes, page text). Say what you did not verify

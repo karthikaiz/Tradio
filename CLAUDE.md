@@ -14,10 +14,10 @@ small enough to read in an afternoon.
 - Every claim is measured: latency, memory (256 MB VM), error rates from `fly logs`, before and after.
 
 ## Code: lean, justified, no slop (owner's rule)
-- Fewest lines that do the job correctly; every line earns its place and is easy to read. Simple over clever;
+- Fewest lines that do the job correctly (the restored frontend is exempt from re-slimming); every line earns its place and is easy to read. Simple over clever;
   a complex part stays only with a comment saying why.
 - Targets (revise in SPEC only with a reason): backend ≈ 6 files + one `test_tradio.py`, ≤ ~2k lines of app code
-  (from ~4.2k app + ~2.6k tests); frontend ≤ ~3.5k lines (from ~6.8k).
+  (from ~4.2k app + ~2.6k tests); frontend: the original UI, restored at the owner's request on 1 Jan 2027 (≈6.8k lines); keep its look, don't re-slim it.
 - No speculative options, config flags for features that are off, wrappers of wrappers, or comments that repeat
   the code. Delete rather than switch off.
 - Report `git diff --stat` and the total line count in each commit message body.

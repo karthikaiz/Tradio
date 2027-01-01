@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import prices
 import trade
+import ui
 from db import BotLog, BotPosition, BotScanResult, BotStatus, TradeReason, User, Watchlist, get_db
 
 log = logging.getLogger("tradio.app")
@@ -37,6 +38,7 @@ async def lifespan(_):
 
 
 app = FastAPI(title="Tradio API", version="2.0.0", lifespan=lifespan)
+app.include_router(ui.router)   # routes only the web UI uses
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://localhost:3001", *filter(None, [os.getenv("FRONTEND_URL")])],

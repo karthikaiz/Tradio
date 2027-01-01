@@ -224,7 +224,10 @@ async def get_quotes(tickers: list[str]) -> tuple[dict[str, dict], dict[str, str
             else:
                 prev = row.get("close")
                 quotes[ticker] = {"price": price, "prev_close": float(prev) if prev else None,
-                                  "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                                  "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                  # extras for the UI's market lists and the coach; not part of any API contract
+                                  "volume": int(row.get("tradeVolume") or 0),
+                                  "year_high": row.get("52WeekHigh"), "year_low": row.get("52WeekLow")}
 
     total = time.monotonic() - t0
     stats["requests"] += 1

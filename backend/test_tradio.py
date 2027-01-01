@@ -15,6 +15,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 os.environ.setdefault("SUPABASE_ANON_KEY", "test-anon-key")
@@ -22,6 +23,7 @@ os.environ.setdefault("SUPABASE_ANON_KEY", "test-anon-key")
 import app as appmod  # noqa: E402
 import db as models  # noqa: E402
 import prices  # noqa: E402
+import ui  # noqa: E402
 from db import Base, get_db  # noqa: E402
 
 app = appmod.app
@@ -86,6 +88,8 @@ async def world(monkeypatch):
     monkeypatch.setattr(prices, "market_status", lambda: gate["status"])
     monkeypatch.setattr(appmod, "SUPABASE_ANON_KEY", "test-anon-key")
     appmod._logins.clear()
+    monkeypatch.setattr(ui, "_categories", {"at": 0.0, "data": None})
+    monkeypatch.setattr(ui, "_closes", {})
 
     real_get = httpx.AsyncClient.get
 
@@ -491,6 +495,76 @@ SCHEMA_GOLDEN = {
     "tradio.portfolio": "id:INTEGER! user_id:INTEGER! ticker_symbol:VARCHAR! total_quantity:INTEGER! avg_buy_price:NUMERIC!",
     "tradio.watchlist": "id:INTEGER! user_id:INTEGER! ticker_symbol:VARCHAR! added_at:DATETIME!",
 }
+
+
+# ── Web-UI-only routes (ui.py) ───────────────────────────────────────────────
+
+async def test_ui_categories_quotes_and_price(world):
+    world.angel.prices.update(TCS=4400.0)   # FakeAngel rows carry no prev close: change is 0 for all
+    cats = (await world.get("/api/market/categories")).json()
+    assert set(cats) == {"gainers", "losers", "active", "stable"}
+    assert {s["ticker"] for s in cats["gainers"]} <= {"RELIANCE", "TCS", "INFY"}
+    assert cats["gainers"][0].keys() == {"ticker", "name", "price", "change", "change_pct", "volume"}
+    q = (await world.get("/api/market/quotes?tickers=tcs,SBIN")).json()
+    assert q == {"prices": {"TCS": {"ticker": "TCS", "price": 4400.0, "change_pct": 0.0}}}
+    p = (await world.get("/api/market/price?ticker=infy")).json()
+    assert (p["ticker"], p["price"], p["cached"]) == ("INFY", 1500.0, False)
+    miss = await world.get("/api/market/price?ticker=SBIN")
+    assert miss.status_code == 503 and miss.json()["detail"]["ticker"] == "SBIN"
+    world.angel.down = True
+    assert (await world.get("/api/market/categories")).json() == cats   # served from the 30 s cache
+    ui._categories["at"] = 0.0
+    assert (await world.get("/api/market/categories")).json() == {"gainers": [], "losers": [], "active": [], "stable": []}
+
+
+async def test_ui_portfolio_history_replays_orders_over_daily_closes(world):
+    assert (await world.get("/api/portfolio/history", headers=BOT)).json() == {"points": []}
+    await buy(world, qty=2)   # 2 x 2500
+    async with world.sessions() as s:   # backdate the fill to the fake candle's day (18 Dec, close 105)
+        (await s.execute(select(models.Order))).scalar_one().timestamp = datetime(2026, 12, 18, 4, 0)
+        await s.commit()
+    pts = (await world.get("/api/portfolio/history", headers=BOT)).json()["points"]
+    assert pts[0] == {"time": int(datetime(2026, 12, 18, 6, 30, tzinfo=timezone.utc).timestamp()), "value": 95210}
+    assert pts[-1]["value"] == 100000   # live: 95,000 cash + 2 x 2,500 live price
+    assert (await world.get("/api/portfolio/history")).status_code == 422
+
+
+async def test_ui_health_score(world):
+    new = (await world.get("/api/portfolio/health", headers=BOT)).json()
+    assert new == {"score": 0, "label": "NEW", "breakdown": {"diversification": 0, "concentration": 0, "activity": 0, "discipline": 0}}
+    await buy(world, qty=1, trade_reason="MOMENTUM")
+    h = (await world.get("/api/portfolio/health", headers=BOT)).json()
+    assert h == {"score": 60, "label": "DEVELOPING",
+                 "breakdown": {"diversification": 5, "concentration": 5, "activity": 25, "discipline": 25}}
+
+
+async def test_ui_goal(world):
+    r = await world.patch("/api/user/goal", headers=BOT, json={"goal": "LEARN_BASICS"})
+    assert (r.status_code, r.json()) == (200, {"goal": "LEARN_BASICS"})
+    assert (await world.get("/api/user/profile", headers=BOT)).json()["goal"] == "LEARN_BASICS"
+    assert (await world.patch("/api/user/goal", headers=BOT, json={"goal": "GET_RICH"})).status_code == 422
+
+
+async def test_ui_coach_without_key_and_with_groq(world, monkeypatch):
+    body = {"ticker": "RELIANCE", "side": "BUY", "quantity": 1, "execution_price": 2500.0, "trade_reason": "MOMENTUM",
+            "portfolio_context": {"available_balance": 100000, "total_invested": 0, "total_unrealized_pnl": 0,
+                                  "total_unrealized_pnl_pct": 0, "holdings": []}}
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    r = await world.post("/api/coach/feedback", headers=BOT, json=body)
+    assert r.json() == {"feedback": "Add a GROQ_API_KEY to enable AI coaching feedback.", "tone": "info"}
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    sent, real_post = {}, httpx.AsyncClient.post
+
+    async def fake_post(self, url, **kw):
+        if "groq.com" not in str(url):
+            return await real_post(self, url, **kw)
+        sent.update(url=url, **kw)
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [{"message": {
+            "content": "You have no Energy exposure yet. Keep RELIANCE under 30% of capital. Extra sentence."}}]})
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    r = await world.post("/api/coach/feedback", headers=BOT, json=body)
+    assert r.json() == {"feedback": "You have no Energy exposure yet. Keep RELIANCE under 30% of capital.", "tone": "info"}
+    assert "groq.com" in sent["url"] and "RELIANCE (Energy)" in sent["json"]["messages"][1]["content"]
 
 
 def test_db_schema_is_frozen():

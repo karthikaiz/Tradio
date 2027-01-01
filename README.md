@@ -11,6 +11,7 @@ Rules for changing it: `CLAUDE.md`. Why it looks like this: `SPEC.md`, `DESIGN.m
 | `db.py` | tables (unchanged schema) and the async session |
 | `prices.py` | Angel session, instruments snapshot, batch quotes with bounded waits, market hours |
 | `trade.py` | buy/sell fills, portfolio, orders, realized P&L |
+| `ui.py` | routes only the web UI uses: market lists, live quotes, portfolio history and health, goal, AI coach |
 | `test_tradio.py` | contract goldens (AlgoBot + frontend) and unit tests |
 | `scripts/dry_run.py` | AlgoBot's own `broker.Tradio` against a local copy through a simulated day |
 | `scripts/fetch_instruments.py` | bakes `app/data/instruments.json` (weekly workflow) |
@@ -33,4 +34,4 @@ production; it proxies `/api/*` to `NEXT_PUBLIC_API_URL` (`next.config.ts` rewri
 |---|---|---|
 | Backend app code | 3,574 lines | 900 lines, 4 files |
 | Backend tests | 2,863 lines, 17 files | 815 lines, 1 file |
-| Frontend | 6,822 lines, 9 pages + 19 components | ≈600 lines, 7 routes |
+| Frontend | 6,822 lines, 9 pages + 19 components | ≈600 lines, 7 routes (Dec 2026); original UI restored at the owner's request (Jan 2027): ≈6.8k lines |
