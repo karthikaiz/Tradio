@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 export interface StreamPrice {
   ticker: string;
@@ -8,53 +8,35 @@ export interface StreamPrice {
   change_pct: number;
 }
 
-// Connect directly to backend to avoid Next.js proxy buffering SSE
-const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const POLL_MS = 5000;
 
+// Live prices for a list of tickers, refreshed every 5 s from /api/market/quotes (the backend no longer streams).
 export function usePriceStream(tickers: string[]): Record<string, StreamPrice> {
   const [prices, setPrices] = useState<Record<string, StreamPrice>>({});
-  const esRef = useRef<EventSource | null>(null);
-  // Stable string key so effect only re-runs when the ticker list actually changes
+  // Stable string key so the effect only re-runs when the ticker list actually changes
   const tickersKey = [...tickers].sort().join(",");
 
   useEffect(() => {
-    if (tickers.length === 0) return;
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    const url = `${BACKEND_URL}/api/stream/prices?tickers=${encodeURIComponent(tickers.join(","))}`;
-    const es = new EventSource(url);
-    esRef.current = es;
-
-    es.onmessage = (e) => {
+    if (!tickersKey) return;
+    const ctrl = new AbortController();
+    const load = async () => {
       try {
-        const data = JSON.parse(e.data as string) as
-          | { prices: Record<string, StreamPrice> }
-          | StreamPrice;
-
-        if ("prices" in data) {
-          // Initial snapshot with multiple tickers
+        const res = await fetch(`/api/market/quotes?tickers=${encodeURIComponent(tickersKey)}`, { signal: ctrl.signal });
+        if (res.ok) {
+          const data = (await res.json()) as { prices: Record<string, StreamPrice> };
           setPrices((prev) => ({ ...prev, ...data.prices }));
-        } else if ("ticker" in data) {
-          // Single tick update
-          setPrices((prev) => ({ ...prev, [data.ticker]: data }));
         }
       } catch {
-        // ignore parse errors
+        // network blip or abort: keep the last prices, try again next tick
       }
     };
-
-    // EventSource auto-reconnects on error; no explicit handling needed
-    es.onerror = () => {};
-
+    load();
+    const id = setInterval(load, POLL_MS);
     return () => {
-      es.close();
-      esRef.current = null;
+      clearInterval(id);
+      ctrl.abort();
     };
-  }, [tickersKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tickersKey]);
 
   return prices;
 }

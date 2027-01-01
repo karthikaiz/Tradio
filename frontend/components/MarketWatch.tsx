@@ -219,7 +219,7 @@ export default function MarketWatch() {
       {!loading && !error && !price && !input && (
         <div className="text-xs text-gray-600 space-y-1">
           <p>Type a ticker (e.g. <span className="text-gray-500">RELIANCE</span>, <span className="text-gray-500">TCS</span>) or at least 2 words of a company name.</p>
-          <p className="text-gray-700">Tip: "Tata Consult" works; "Tata" alone may not.</p>
+          <p className="text-gray-700">Tip: &ldquo;Tata Consult&rdquo; works; &ldquo;Tata&rdquo; alone may not.</p>
         </div>
       )}
     </div>

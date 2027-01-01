@@ -9,9 +9,14 @@ Concise rules only. The detailed target architecture, route keep/cut list and fa
   errors), `--text #E8EDF7`, `--muted #8890A8`. Use the variables, not new hex values.
 - **Type:** Geist Sans for UI, Geist Mono for the wordmark and dense status rows; `tabular-nums` everywhere so
   figures line up.
-- **Components:** a handful of global classes (`.card`, `.input`, `.btn`, `.up/.down/.muted`, plain `table`) plus
-  Tailwind v4 utilities. No component library, no animation library, no theming (light mode was cut). Dark-only is permanent (Owner, 24 Dec 2026).
-- **Money:** always `inr()` from `lib/api.ts` (en-IN grouping, ₹); `—` for unknown, never `₹0`.
+- **This is the original Tradio UI, restored on 1 Jan 2027 at the owner's request** after the Dec 2026 slim rewrite:
+  terminal-style labels (`PORTFOLIO_OVERVIEW`, `_EXECUTE_BUY`), left sidebar + top bar + bottom status bar, ticker tape,
+  Market Overview tabs (gainers/losers/active/stable), Portfolio Health, portfolio value chart, candle/area stock chart,
+  "why this trade" reasons and the AI coach, onboarding tour. Keep this look; don't re-slim it.
+- **Components:** `components/` (Navbar, TerminalSidebar, StatusBar, MarketWatch, PortfolioPanel, OrderForm, …) and
+  `components/ui/` (GlassCard, AnimatedNumber, TickerTape, …), Tailwind v4, framer-motion for transitions.
+  Dark-only is permanent (Owner, 24 Dec 2026).
+- **Money:** en-IN grouping with ₹ (`toLocaleString("en-IN")`); `—` for unknown, never `₹0`.
 - Spacing is Tailwind's default scale; 4 px radius; content max width `max-w-5xl`.
 
 ## Interaction principles
@@ -21,10 +26,10 @@ Concise rules only. The detailed target architecture, route keep/cut list and fa
   when a poll fails (`useApi`).
 - **Empty states say what to do next** ("Your watchlist is empty. Search for a stock and use ★ on its page.").
 - **Loading:** pages render nothing until data or the session is known; no skeletons or spinners. Kept as is: single user, fast API.
-- **Auth:** `Shell` redirects signed-out users to `/`; signed-in users skip sign-in.
+- **Auth:** Supabase email/password (`/sign-in`, `/sign-up`, `/forgot-password`); signed-out users are sent to sign-in.
 - **Accessibility bar:** semantic tables, native inputs/buttons, visible focus border on inputs; losses also carry a minus
   sign, gains don't (colour is the main signal). Target: readable for the owner (good contrast, resizable text, keyboard use where easy); no formal WCAG work (Owner, 24 Dec 2026).
-- Polling, not streaming: watchlist every 5 s, `/bot` every 30 s.
+- Polling, not streaming: live prices every 5 s (`usePriceStream` → `/api/market/quotes`), market lists every 60 s, `/bot` every 30 s.
 
 ## Engineering design
 - **Shape:** Next.js 16 (App Router; every page is a client component) on Vercel (Vercel team `karthik-c-rs-projects`, project `tradio`, deployed from GitHub; see FEATURES.md) → relative `/api/*` rewritten to the FastAPI
@@ -32,13 +37,14 @@ Concise rules only. The detailed target architecture, route keep/cut list and fa
   Supabase Auth issues the JWT; the backend checks it with Supabase once per token.
 - **Backend boundaries:** `app.py` (routes, auth, CORS, health) · `db.py` (frozen schema models, session) ·
   `prices.py` (Angel session, instruments snapshot, batch quotes, market hours) · `trade.py` (fills, portfolio,
-  orders, P&L) · `test_tradio.py` (contract goldens + unit tests). Routes stay thin; logic goes in `prices`/`trade`.
+  orders, P&L) · `ui.py` (UI-only routes, never called by AlgoBot) · `test_tradio.py` (contract goldens + unit tests). Routes stay thin; logic goes in `prices`/`trade`.
 - **One price path:** snapshot dict lookup → one batch `getMarketData` → price, with one deadline. No second quote
   path, no cache that can disagree with fills.
 - **Correctness mechanics:** quote before opening the transaction; then lock user + holding rows (`FOR UPDATE`) and
   write balance, holding and order together.
-- **Frontend boundaries:** `lib/api.ts` (types, `api()`, `prices()`, `inr()`), `lib/use-api.ts` (authed fetch +
-  poll), `lib/auth.tsx` (session context), pages under `app/`, a few components.
+- **Frontend boundaries:** `lib/api.ts` (types + `api.*` calls), `lib/auth-context.tsx` (Supabase session),
+  `lib/trading-context.tsx` (portfolio, watchlist, selected stock), `lib/price-stream.ts` (polled live prices),
+  pages under `app/`, components under `components/`. Routes only the UI needs live in `backend/ui.py`.
 - **Conventions:** fewest lines that do the job; a comment only says *why*; report `git diff --stat` and line count
   in commit bodies; tests use SQLite + fakes, never production.
 - **Do not introduce:** new services or infra, ORMs/state libraries/UI kits, feature flags for off features,

@@ -55,6 +55,9 @@ export default function OrderForm() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [marketStatus, setMarketStatus] = useState<MarketStatus | null>(null);
 
+  // A stock page opened directly (link, refresh) has no portfolio loaded yet: fetch it for the balance.
+  useEffect(() => { if (!portfolio) refreshPortfolio(); }, [portfolio, refreshPortfolio]);
+
   useEffect(() => {
     let cancelled = false;
     const check = async () => {
